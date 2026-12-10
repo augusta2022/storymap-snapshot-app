@@ -2,7 +2,7 @@
 
 A desktop app for Mac and Windows for instructors whose students submit ArcGIS StoryMap links in Canvas.
 
-Shortly after each student's deadline, it saves their StoryMap as a PDF (`Jane-Doe_103.pdf`) into a folder you choose, such as a SharePoint folder synced with OneDrive. You keep the version they submitted, even if they edit the story later. Before grading, **Check for changes** finds anyone who republished after their snapshot, saves the newer version as an extra PDF, and flags them in a spreadsheet.
+With one click, or automatically just after each deadline, it saves every student's StoryMap as a PDF (`Jane-Doe_103.pdf`) into a folder you choose, such as a SharePoint folder synced with OneDrive. You keep the version they submitted, even if they edit the story later. Before grading, **Check for changes** finds anyone who republished after their snapshot, saves the newer version as an extra PDF, and flags them in a spreadsheet.
 
 ## Download
 
@@ -14,7 +14,7 @@ Setup takes about 10 minutes; see the **[setup guide](https://github.com/augusta
 
 | File | What it is |
 |---|---|
-| `app.py` | The app: a settings page in your browser, plus an hourly background check |
+| `app.py` | The app: a settings page in your browser, plus optional timers that save just after each deadline |
 | `snapshot.py` | The capture engine: reads Canvas, opens each StoryMap, saves PDFs |
 | `APP-GUIDE.md` | Setup guide for users |
 | `download.html` | A download page you can host anywhere |

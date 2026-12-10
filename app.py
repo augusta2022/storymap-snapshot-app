@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """StoryMap Snapshot: the desktop app.
 
-Double-click to open the settings page in your web browser. Once you press
-"Save and turn on", the computer checks once an hour and saves a PDF of each
-student's StoryMap shortly after their deadline, into the folder you chose
-(e.g. a SharePoint library synced with OneDrive).
+Double-click to open the settings page in your web browser. "Save unsaved now"
+saves a PDF of each submitted StoryMap that hasn't been saved yet, into the folder
+you chose (e.g. a SharePoint library synced with OneDrive); before the deadline
+these are drafts. Optionally, a timer saves everyone a few minutes after each
+assignment's deadline: nothing runs in the background between deadlines.
 
   StoryMap Snapshot            open the settings page
-  StoryMap Snapshot --run      what the hourly schedule runs (no window)
+  StoryMap Snapshot --auto     what the deadline timers run (no window)
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ IS_WIN = sys.platform.startswith("win")
 # On Windows, running a console program (schtasks, powershell) from this windowed app flashes a black
 # console window unless it is started with CREATE_NO_WINDOW.
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WIN else {}
-LAUNCH_LABEL = "edu.storymap-snapshot.hourly"
+OLD_HOURLY_LABEL = "edu.storymap-snapshot.hourly"  # versions before Dec 10, 2026 checked every hour
 
 
 # --------------------------------------------------------------------------- where things live
@@ -77,6 +78,10 @@ def _service_name() -> str:
 
 
 KEYRING_SERVICE = _service_name()
+# Test runs (SNAPSHOT_APP_HOME) get their own timer names, so they never touch the real ones.
+_TEST = KEYRING_SERVICE[len(APP_NAME):].strip().replace("(", "").replace(")", "").replace(" ", "-")
+LAUNCH_LABEL = "edu.storymap-snapshot.deadlines" + (f".{_TEST}" if _TEST else "")
+TASK_NAME = APP_NAME + (f" {_TEST}" if _TEST else "")
 SESSION_ENC = HOME / "arcgis_session.enc"
 _secret_cache: dict[str, str | None] = {}
 
@@ -232,7 +237,8 @@ def trim_log():
 # --------------------------------------------------------------------------- the hourly run
 
 
-def do_run(force_assignment: str | None = None, force_all: bool = False, changes: bool = False) -> str:
+def do_run(force_assignment: str | None = None, force_all: bool = False, changes: bool = False,
+           unsaved: bool = False, only: list[str] | None = None) -> str:
     s = load_settings()
     if not s.get("assignments") or not s.get("token"):
         return "Nothing to do yet: no assignments chosen."
@@ -246,19 +252,20 @@ def do_run(force_assignment: str | None = None, force_all: bool = False, changes
         print(f"\n----- {dt.datetime.now().strftime('%Y-%m-%d %H:%M')} -----", flush=True)
         point_core_at_app(s)
         args = argparse.Namespace(out=None, upload_manifest=False, force=bool(force_assignment) or force_all,
-                                  assignment=[force_assignment] if force_assignment else None)
+                                  unsaved=unsaved, assignment=[force_assignment] if force_assignment else only)
         if changes:
             changed = asyncio.run(snapshot.check_changes(args)) or []
             if changed:
                 notify(f"{len(changed)} StoryMap(s) changed after the snapshot", ", ".join(changed)[:200])
                 return f"Done. {len(changed)} changed since their snapshot: {', '.join(changed)}. Their new versions were saved as extra PDFs and flagged in the spreadsheet."
             return "Done. No saved story has changed since its snapshot."
-        before = count_captured()
+        before, drafts_before = count_captured(), draft_files()
         asyncio.run(snapshot.run(args))
-        new = count_captured() - before
+        new, drafts = count_captured() - before, len(draft_files() - drafts_before)
         if new > 0:
             notify(f"Saved {new} StoryMap PDF{'s' if new != 1 else ''}", str(snapshot.OUTPUT))
-        return f"Done. {new} new PDF(s)."
+        extra = f" {drafts} draft(s) saved in Drafts folders (deadline not reached yet)." if drafts > 0 else ""
+        return f"Done. {new} new PDF(s).{extra}"
     except SystemExit as e:
         print(f"Stopped: {e}", flush=True)
         return f"Stopped: {e}"
@@ -270,12 +277,17 @@ def do_run(force_assignment: str | None = None, force_all: bool = False, changes
         LOCK.unlink(missing_ok=True)
 
 
-def count_captured() -> int:
+def _state() -> dict:
     p = HOME / "captured.json"
-    if not p.exists():
-        return 0
-    st = json.loads(p.read_text() or "{}")
-    return sum(1 for a in st.values() for e in a.values() if e.get("status") == "captured")
+    return json.loads(p.read_text() or "{}") if p.exists() else {}
+
+
+def count_captured() -> int:
+    return sum(1 for a in _state().values() for e in a.values() if e.get("status") == "captured")
+
+
+def draft_files() -> set:  # drafts are dated, so each new one has a new file name
+    return {e.get("draft_file") for a in _state().values() for e in a.values() if e.get("draft_file")}
 
 
 def notify(title: str, msg: str):
@@ -287,7 +299,15 @@ def notify(title: str, msg: str):
         pass
 
 
-# --------------------------------------------------------------------------- schedule (launchd / Task Scheduler)
+# --------------------------------------------------------------------------- deadline timers (launchd / Task Scheduler)
+# Automatic saving is optional. When it's on, the computer gets one timer per assignment deadline
+# (deadline + the chosen minutes); nothing runs between deadlines. A timer missed because the
+# computer was asleep or off runs as soon as it's back: macOS fires a missed calendar timer on
+# wake and this agent runs at login; Windows runs it as soon as possible (StartWhenAvailable).
+# Each run saves only assignments whose deadline passed and that the timers haven't handled yet,
+# so a deadline is handled once. Late submissions and extensions are left to "Save unsaved now".
+
+WATCH_DAYS = 14
 
 
 def own_command() -> list[str]:
@@ -299,84 +319,236 @@ def own_command() -> list[str]:
 def schedule_problem() -> str | None:
     exe = own_command()[0]
     if IS_MAC and ("AppTranslocation" in exe or "/Volumes/" in exe or "/Downloads/" in exe):
-        return "Move StoryMap Snapshot into your Applications folder and open it from there, then turn the schedule on."
+        return "Move StoryMap Snapshot into your Applications folder (drag it there in Finder) and open it from there, then turn automatic saving on."
     if IS_WIN and "\\Downloads\\" in exe:
-        return "Move the StoryMap Snapshot folder out of Downloads (e.g. to Documents) and open it from there, then turn the schedule on."
+        return "Move the StoryMap Snapshot folder out of Downloads (e.g. to Documents) and open it from there, then turn automatic saving on."
     return None
 
 
 FAKE_SCHEDULE = bool(os.environ.get("SNAPSHOT_FAKE_SCHEDULE"))  # for testing: write the file, don't install it
 
 
-def plist_path() -> Path:
+def plist_path(label: str = LAUNCH_LABEL) -> Path:
     if FAKE_SCHEDULE:
-        return HOME / f"{LAUNCH_LABEL}.plist"
-    return Path.home() / "Library" / "LaunchAgents" / f"{LAUNCH_LABEL}.plist"
+        return HOME / f"{label}.plist"
+    return Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
 
 
-def schedule_on() -> str:
+def parse_due(v) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+    except ValueError:
+        return None
+
+
+def refresh_deadlines(s: dict) -> bool:
+    """Ask Canvas for each chosen assignment's current deadline (it may have moved)."""
+    changed = False
+    for a in s.get("assignments", []):
+        m = snapshot.ASSIGNMENT_URL_RE.search(a.get("url", ""))
+        if not m or not s.get("token"):
+            continue
+        try:
+            due = canvas_get(s, f"/courses/{m.group(1)}/assignments/{m.group(2)}").get("due_at")
+        except Exception as e:
+            print(f"Couldn't read the deadline of {a.get('name', a['url'])}: {e}", flush=True)
+            continue
+        if due != a.get("due_at"):
+            a["due_at"], changed = due, True
+    if changed:
+        save_settings(s)
+    return changed
+
+
+def _fire_at(s: dict, a: dict) -> dt.datetime | None:
+    due = parse_due(a.get("due_at"))
+    return due + dt.timedelta(minutes=int(s.get("delay_minutes", 60))) if due else None
+
+
+def upcoming_saves(s: dict) -> list[dict]:
+    """The timers to set: one per deadline still to come, in local time."""
+    now = dt.datetime.now(dt.timezone.utc)
+    out = []
+    for a in s.get("assignments", []):
+        t = _fire_at(s, a)
+        if t and t > now:
+            # round up to the minute: a timer that fires before the deadline (+ minutes) would find nothing to do
+            at = (t + dt.timedelta(seconds=59, microseconds=999999)).astimezone().replace(second=0, microsecond=0)
+            out.append({"at": at, "name": a.get("name", "")})
+    return sorted(out, key=lambda x: x["at"])
+
+
+def pending_assignments(s: dict) -> list[dict]:
+    """Assignments whose deadline (+ minutes) has passed but that no timer has handled yet."""
+    now = dt.datetime.now(dt.timezone.utc)
+    out = []
+    for a in s.get("assignments", []):
+        t = _fire_at(s, a)
+        if t and t <= now < t + dt.timedelta(days=WATCH_DAYS) and a.get("auto_done_for") != a.get("due_at"):
+            out.append(a)
+    return out
+
+
+def _timer_spec(s: dict) -> list[str]:
+    return [x["at"].strftime("%Y-%m-%dT%H:%M") for x in upcoming_saves(s)] + [" ".join(own_command())]
+
+
+def _run_quiet(cmd: list[str]):
+    return subprocess.run(cmd, capture_output=True, text=True, **NO_WINDOW)
+
+
+def _task_xml(times: list[dt.datetime]) -> str:
+    from xml.sax.saxutils import escape
+
+    cmd = own_command()
+    args = " ".join(f'"{c}"' for c in cmd[1:] + ["--auto"]) if len(cmd) > 1 else "--auto"
+    triggers = "".join(f"<TimeTrigger><StartBoundary>{t.strftime('%Y-%m-%dT%H:%M:00')}</StartBoundary>"
+                       "<Enabled>true</Enabled></TimeTrigger>" for t in times)
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>StoryMap Snapshot: saves StoryMap PDFs shortly after each assignment deadline.</Description></RegistrationInfo>
+  <Triggers>{triggers}</Triggers>
+  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT3H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{escape(cmd[0])}</Command><Arguments>{escape(args)}</Arguments></Exec></Actions>
+</Task>
+"""
+
+
+def timers_install(s: dict, force: bool = False) -> bool:
+    """Set (or reset) the deadline timers. Returns True if they were (re)installed."""
+    if not s.get("auto_save"):
+        timers_remove()
+        return False
+    spec = _timer_spec(s)
+    if not force and s.get("installed_timers") == spec and timers_present():
+        return False
     problem = schedule_problem()
     if problem:
         raise RuntimeError(problem)
-    cmd = own_command() + ["--run"]
+    times = [x["at"] for x in upcoming_saves(s)]
     if IS_MAC:
         import plistlib
 
         p = plist_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        env = {}
-        if os.environ.get("SNAPSHOT_APP_HOME"):
-            env["SNAPSHOT_APP_HOME"] = os.environ["SNAPSHOT_APP_HOME"]
-        plist = {"Label": LAUNCH_LABEL, "ProgramArguments": cmd, "StartInterval": 3600, "RunAtLoad": False,
+        plist = {"Label": LAUNCH_LABEL, "ProgramArguments": own_command() + ["--auto"],
+                 "RunAtLoad": True,  # at login: catch up on a deadline missed while the computer was off
                  "StandardOutPath": str(HOME / "schedule-output.txt"), "StandardErrorPath": str(HOME / "schedule-output.txt"),
                  "ProcessType": "Background"}
-        if env:
-            plist["EnvironmentVariables"] = env
-        if FAKE_SCHEDULE:
-            p.write_bytes(plistlib.dumps(plist))
-            return "on"
-        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(p)], capture_output=True)
-        p.write_bytes(plistlib.dumps(plist))
-        r = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(p)], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"launchctl: {r.stderr.strip()}")
-        return "on"
-    if IS_WIN:
-        tr = " ".join(f'"{c}"' for c in cmd)
-        r = subprocess.run(["schtasks", "/Create", "/TN", APP_NAME, "/SC", "HOURLY", "/MO", "1", "/TR", tr, "/F"],
-                           capture_output=True, text=True, **NO_WINDOW)
-        if r.returncode != 0:
-            raise RuntimeError(r.stderr.strip() or r.stdout.strip())
-        _schedule_cache.clear()
-        return "on"
-    raise RuntimeError("Automatic scheduling works on Mac and Windows only.")
-
-
-def schedule_off():
-    if IS_MAC:
+        if times:
+            plist["StartCalendarInterval"] = [{"Month": t.month, "Day": t.day, "Hour": t.hour, "Minute": t.minute} for t in times]
+        if os.environ.get("SNAPSHOT_APP_HOME"):
+            plist["EnvironmentVariables"] = {"SNAPSHOT_APP_HOME": os.environ["SNAPSHOT_APP_HOME"]}
         if not FAKE_SCHEDULE:
-            subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(plist_path())], capture_output=True)
-        plist_path().unlink(missing_ok=True)
+            _run_quiet(["launchctl", "bootout", f"gui/{os.getuid()}", str(p)])
+        p.write_bytes(plistlib.dumps(plist))
+        if not FAKE_SCHEDULE:
+            r = _run_quiet(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(p)])
+            if r.returncode != 0:
+                raise RuntimeError(f"launchctl: {r.stderr.strip()}")
     elif IS_WIN:
-        subprocess.run(["schtasks", "/Delete", "/TN", APP_NAME, "/F"], capture_output=True, **NO_WINDOW)
-    _schedule_cache.clear()
+        if not times:  # nothing to wait for: no task (Task Scheduler wants a trigger to be useful)
+            _remove_windows_task()
+        else:
+            xml = HOME / "timers.xml"
+            xml.write_bytes(_task_xml(times).encode("utf-16"))
+            if not FAKE_SCHEDULE:
+                r = _run_quiet(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(xml), "/F"])
+                if r.returncode != 0:
+                    raise RuntimeError(r.stderr.strip() or r.stdout.strip())
+    else:
+        raise RuntimeError("Automatic saving works on Mac and Windows only.")
+    s["installed_timers"] = spec
+    save_settings(s)
+    return True
 
 
-_schedule_cache: dict = {}
+def _remove_windows_task():
+    if not FAKE_SCHEDULE:
+        _run_quiet(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
+    (HOME / "timers.xml").unlink(missing_ok=True)
 
 
-def schedule_is_on() -> bool:
+def timers_remove():
+    if IS_MAC:
+        for label in (LAUNCH_LABEL, OLD_HOURLY_LABEL if not _TEST else None):
+            if label and plist_path(label).exists():
+                if not FAKE_SCHEDULE:
+                    _run_quiet(["launchctl", "bootout", f"gui/{os.getuid()}", str(plist_path(label))])
+                plist_path(label).unlink(missing_ok=True)
+    elif IS_WIN:
+        _remove_windows_task()
+
+
+def timers_present() -> bool:
     if IS_MAC:
         return plist_path().exists()
     if IS_WIN:
-        # The settings page asks every few seconds; ask Task Scheduler at most once a minute.
-        hit = _schedule_cache.get("on")
-        if hit and time.time() - hit[1] < 60:
-            return hit[0]
-        on = subprocess.run(["schtasks", "/Query", "/TN", APP_NAME], capture_output=True, **NO_WINDOW).returncode == 0
-        _schedule_cache["on"] = (on, time.time())
-        return on
+        return (HOME / "timers.xml").exists() if FAKE_SCHEDULE else _run_quiet(["schtasks", "/Query", "/TN", TASK_NAME]).returncode == 0
     return False
+
+
+def migrate_schedule(s: dict):
+    """Older versions checked every hour. Replace that with deadline timers, once, keeping it 'on'."""
+    if s.get("schedule_version") == 2:
+        return
+    had_hourly = False
+    if IS_MAC and not _TEST:
+        old = plist_path(OLD_HOURLY_LABEL)
+        if old.exists():
+            had_hourly = True
+            if not FAKE_SCHEDULE:
+                _run_quiet(["launchctl", "bootout", f"gui/{os.getuid()}", str(old)])
+            old.unlink(missing_ok=True)
+    elif IS_WIN and not _TEST:
+        had_hourly = _run_quiet(["schtasks", "/Query", "/TN", TASK_NAME]).returncode == 0  # replaced below
+    s["schedule_version"] = 2
+    if had_hourly:
+        s["auto_save"] = True
+        now = dt.datetime.now(dt.timezone.utc)
+        for a in s.get("assignments", []):  # the hourly check already handled deadlines that passed
+            t = _fire_at(s, a)
+            if t and t <= now:
+                a["auto_done_for"] = a.get("due_at")
+    save_settings(s)
+    if had_hourly:
+        print("Replaced the hourly check with deadline timers.", flush=True)
+
+
+def do_auto() -> str:
+    """What a deadline timer runs: save the assignments whose deadline has just passed."""
+    s = load_settings()
+    if not s.get("auto_save") and s.get("schedule_version") != 2:
+        s["auto_save"] = True  # started by an older version's hourly check: it was on
+    if not s.get("auto_save") or not s.get("assignments") or not s.get("token"):
+        return "Automatic saving is off."
+    refresh_deadlines(s)
+    due = pending_assignments(s)
+    if not due:
+        return "No deadline to handle right now."
+    msg = do_run(only=[a["url"] for a in due])
+    if msg.startswith("Done"):
+        s = load_settings()
+        urls = {a["url"] for a in due}
+        for a in s.get("assignments", []):
+            if a["url"] in urls:
+                a["auto_done_for"] = a.get("due_at")
+        save_settings(s)
+    return msg
 
 
 # --------------------------------------------------------------------------- Canvas helpers for the settings page
@@ -492,7 +664,9 @@ def page_state() -> dict:
         last = "\n".join(lines[-40:])
     return {
         "settings": {**s, "token": "", "has_token": bool(s.get("token"))},
-        "schedule_on": schedule_is_on(), "schedule_problem": schedule_problem(),
+        "auto_on": bool(s.get("auto_save")), "schedule_problem": schedule_problem(),
+        "upcoming": [{"at": x["at"].strftime("%a %b %-d, %-I:%M %p") if not IS_WIN else x["at"].strftime("%a %b %d, %I:%M %p"),
+                      "name": x["name"]} for x in upcoming_saves(s)],
         "browser": detect_browser_channel(), "os": "mac" if IS_MAC else "windows" if IS_WIN else "other",
         "arcgis": arcgis_status(), "arcgis_saved_at": dt.datetime.fromtimestamp(SESSION_ENC.stat().st_mtime).strftime("%b %d") if SESSION_ENC.exists() else "",
         "login": LOGIN_STATUS, "job": JOB_STATUS, "log": last, "summary": manifest_summary(s),
@@ -545,8 +719,10 @@ def start_job(kind: str, arg: str | None = None):
                 else:
                     JOB_STATUS.update(state="error", message=f"Couldn't capture it: {res['note']}")
             else:
-                msg = do_run(force_all=(kind == "force"), changes=(kind == "changes"))
-                JOB_STATUS.update(state="done" if msg.startswith("Done") or msg.startswith("Nothing") else "error", message=msg)
+                msg = (do_auto() if kind == "auto" else
+                       do_run(unsaved=(kind == "unsaved"), changes=(kind == "changes")))
+                ok = msg.startswith(("Done", "Nothing", "No deadline", "Automatic saving is off"))
+                JOB_STATUS.update(state="done" if ok else "error", message=msg)
         except Exception as e:
             JOB_STATUS.update(state="error", message=f"{type(e).__name__}: {e}")
 
@@ -648,8 +824,16 @@ class Handler(BaseHTTPRequestHandler):
             if "delay_minutes" in b:
                 s["delay_minutes"] = max(0, int(b["delay_minutes"]))
             if "assignments" in b:
-                s["assignments"] = b["assignments"]
+                old = {a["url"]: a for a in s.get("assignments", [])}
+                # keep what the timers know about assignments already chosen
+                s["assignments"] = [{**{k: v for k, v in old.get(a["url"], {}).items() if k == "auto_done_for"}, **a}
+                                    for a in b["assignments"]]
             save_settings(s)
+            if s.get("auto_save"):
+                try:
+                    timers_install(s)
+                except Exception as e:  # shown on the page via schedule_problem / the log
+                    print(f"Couldn't update the deadline timers: {e}", flush=True)
             return {"ok": True}
         if path == "/api/choose-folder":
             return {"folder": choose_folder_dialog()}
@@ -661,16 +845,28 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Choose a folder for the PDFs first.")
                 if not detect_browser_channel():
                     raise ValueError("Install Google Chrome or Microsoft Edge first; the app uses it to make the PDFs.")
-                schedule_on()
-                start_job("run")  # check straight away, not in an hour
+                problem = schedule_problem()
+                if problem:
+                    raise ValueError(problem)
+                refresh_deadlines(s)
+                now = dt.datetime.now(dt.timezone.utc)
+                for a in s.get("assignments", []):  # turning it on now doesn't reach back to past deadlines
+                    t = _fire_at(s, a)
+                    if t and t <= now:
+                        a["auto_done_for"] = a.get("due_at")
+                s["auto_save"] = True
+                save_settings(s)
+                timers_install(s, force=True)
             else:
-                schedule_off()
+                s["auto_save"] = False
+                save_settings(s)
+                timers_remove()
             return {"ok": True}
         if path == "/api/login":
             start_login()
             return {"ok": True}
         if path == "/api/run-now":
-            start_job("force" if b.get("force") else "changes" if b.get("changes") else "run")
+            start_job("changes" if b.get("changes") else "unsaved")
             return {"ok": True}
         if path == "/api/test-url":
             if not b.get("url"):
@@ -709,16 +905,27 @@ def serve():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", action="store_true", help="capture now (what the hourly schedule runs)")
+    ap.add_argument("--auto", action="store_true", help="save assignments whose deadline just passed (what the timers run)")
+    ap.add_argument("--run", action="store_true", help=argparse.SUPPRESS)  # what older versions' hourly check runs
     a, _ = ap.parse_known_args()  # macOS may pass extra -psn_ arguments
     migrate_old_session()
-    if a.run:
-        print(do_run())
+    if a.auto or a.run:
+        print(do_auto(), flush=True)
     else:
         # Read the secrets now, while someone is looking: after an update macOS may ask once
         # whether this app may use them ("Always Allow"), and that must not happen at 1 am.
-        load_settings()
+        s = load_settings()
         load_session()
+        try:
+            migrate_schedule(s)
+            if s.get("auto_save"):
+                refresh_deadlines(s)
+                reinstalled = timers_install(s)
+                # A deadline missed while the computer was off. On a Mac, reinstalling already ran it.
+                if pending_assignments(s) and not (IS_MAC and reinstalled):
+                    start_job("auto")
+        except Exception as e:
+            print(f"Couldn't update the deadline timers: {e}", flush=True)
         serve()
 
 
@@ -737,7 +944,7 @@ h2{font-size:16px;margin:0 0 4px;display:flex;gap:10px;align-items:center}
 label{display:block;font-weight:600;font-size:13.5px;margin:12px 0 4px}
 input[type=text],input[type=password],input[type=number],select{width:100%;padding:9px 10px;border:1px solid #c9ced8;border-radius:7px;font:inherit;background:#fff}
 input[type=number]{width:110px}
-.row{display:flex;gap:8px;align-items:center}.row>input{flex:1}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>input{flex:1}
 button{font:inherit;padding:8px 14px;border-radius:7px;border:1px solid #c9ced8;background:#fff;cursor:pointer;white-space:nowrap}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 button:disabled{opacity:.5;cursor:default}
@@ -755,7 +962,7 @@ a{color:var(--accent)}
 .foot{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:13px}
 </style></head><body><main>
 <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><h1>StoryMap Snapshot</h1><a id="guidelink" href="#" target="_blank" style="white-space:nowrap">Setup guide ↗</a></div>
-<p class="lead">Saves a PDF of each student's StoryMap shortly after their deadline, so you keep the version they submitted even if they edit it later.</p>
+<p class="lead">Saves a PDF of each student's StoryMap, so you keep the version they submitted even if they edit it later.</p>
 
 <section id="s1"><h2><span class="n">1</span> Connect to Canvas</h2>
 <p class="hint">In Canvas: <b>Account → Settings → + New Access Token</b>. Set its expiry date after the end of term, then copy the token and paste it here. It stays on this computer.</p>
@@ -777,7 +984,7 @@ a{color:var(--accent)}
 <p class="hint">For SharePoint: open the SharePoint folder in your browser and click <b>Sync</b> (or <b>Add shortcut to My files</b>). It then appears on this computer under OneDrive. Choose that folder here. A subfolder is made for each course and assignment.</p>
 <div class="row"><input id="folder" type="text" placeholder="Choose a folder"><button id="browse">Choose…</button></div>
 <div id="sugg"></div>
-<label for="delay">Minutes after the deadline to take the snapshot</label>
+<label for="delay">Minutes after the deadline for automatic saving (step 5)</label>
 <input id="delay" type="number" min="0" step="5">
 <label for="fname">File name</label>
 <select id="fname"><option value="{name}_{section}">Jane-Doe_103.pdf (name_section)</option><option value="{last_first}_{section}">Doe-Jane_103.pdf (last name first)</option><option value="{section}_{name}">103_Jane-Doe.pdf (section_name)</option></select>
@@ -788,18 +995,17 @@ a{color:var(--accent)}
 <div class="row"><button id="login">Sign in to ArcGIS</button><span id="arcgis" class="status"></span></div>
 </section>
 
-<section id="s5"><h2><span class="n">5</span> Turn it on</h2>
-<p class="hint">The computer checks once an hour. <b>It has to be on and awake</b> (laptop open, or set not to sleep) around each deadline. If it was asleep, it catches up when it wakes, and the spreadsheet in each folder flags anyone who edited after the deadline.</p>
-<div class="row"><button id="schedule" class="primary big">Save and turn on</button><button id="off" hidden>Turn off</button><span id="schedState" class="status"></span></div>
-<div id="schedMsg" class="status"></div>
-<details><summary>Test or run now</summary>
-<label for="testurl">Test one StoryMap link</label>
-<div class="row"><input id="testurl" type="text" placeholder="https://storymaps.arcgis.com/stories/…"><button id="test">Make test PDF</button></div>
-<label style="margin-top:18px">Run now instead of waiting for the hourly check</label>
-<div class="item" style="padding-left:0"><button id="runnow">Check all assignments now</button><small style="flex:1">Does right now exactly what the hourly check does: saves a PDF for each student whose deadline (plus the minutes above) passed in the last 14 days and who hasn't been saved yet. Students whose deadline hasn't come are left until it does.</small></div>
-<div class="item" style="padding-left:0"><button id="force">Capture everyone now</button><small style="flex:1">Saves every submitted story right now, ignoring deadlines. Use it for a past assignment or to try the app. These PDFs show the stories as they are today, and those students count as done, so they won't be saved again at the deadline.</small></div>
-<div class="row" style="margin-top:10px"><button id="openfolder">Open PDF folder</button></div>
+<section id="s5"><h2><span class="n">5</span> Save the PDFs</h2>
+<p class="hint"><b>Save unsaved now</b> saves a PDF of every submitted story that hasn't been saved yet. Students whose deadline hasn't come yet get a <b>draft</b> in a <b>Drafts</b> folder; they still need saving after the deadline. After the deadline, use it again for late submissions and students with extensions.</p>
+<div class="row"><button id="unsaved" class="primary big">Save unsaved now</button><button id="openfolder">Open PDF folder</button></div>
 <div id="jobmsg" class="status"></div>
+<h2 style="margin-top:22px;font-size:15px">Automatic saving at the deadline <span class="pill">optional</span></h2>
+<p class="hint">When it's on, the computer saves everyone the chosen minutes after each assignment's deadline (step 3). Nothing runs between deadlines. If the computer is asleep or off then, it saves as soon as it's back; the spreadsheet flags anyone who edited after the deadline. Students with a later deadline or a late submission are left for <b>Save unsaved now</b>.</p>
+<div class="row"><button id="schedule">Turn on automatic saving</button><button id="off" hidden>Turn off</button><span id="schedState" class="status"></span></div>
+<div id="upcoming" class="hint" style="margin-top:8px"></div>
+<div id="schedMsg" class="status"></div>
+<details><summary>Test one StoryMap link</summary>
+<div class="row" style="margin-top:8px"><input id="testurl" type="text" placeholder="https://storymaps.arcgis.com/stories/…"><button id="test">Make test PDF</button></div>
 </details>
 </section>
 
@@ -836,17 +1042,18 @@ async function refresh(first){
     if(st.has_token){$("tokSaved").hidden=false;$("token").placeholder="Saved. Paste a new one only to replace it.";loadCourses()}}
   const a=S.arcgis;$("arcgis").innerHTML=S.login.state==="running"?'<span class="warn">'+esc(S.login.message)+'</span>':S.login.state==="error"?'<span class="bad">'+esc(S.login.message)+'</span>':
     a==="saved"?'<span class="ok">Signed in ('+S.arcgis_saved_at+')</span>':a==="probably_expired"?'<span class="bad">Sign-in has probably expired; sign in again</span>':'<span>Not signed in</span>';
-  $("schedState").innerHTML=S.schedule_on?'<span class="ok">● On: checking every hour</span>':'<span>Off</span>';
-  $("schedule").textContent=S.schedule_on?"Save changes":"Save and turn on";$("off").hidden=!S.schedule_on;
+  $("schedState").innerHTML=S.auto_on?'<span class="ok">● On: saves after each deadline</span>':'<span>Off: save with the button above</span>';
+  $("schedule").hidden=S.auto_on;$("off").hidden=!S.auto_on;
+  $("upcoming").innerHTML=S.auto_on?(S.upcoming.length?"Next automatic saves:<br>"+S.upcoming.map(u=>esc(u.at)+" · "+esc(u.name)).join("<br>"):"No deadlines coming up for the chosen assignments."):"";
   if(S.schedule_problem)say($("schedMsg"),S.schedule_problem,"bad");
   if(!S.browser)say($("schedMsg"),"Install Google Chrome or Microsoft Edge; the app uses it to make the PDFs.","bad");
   if(S.job.message){const el=lastJob==="changes"?$("changemsg"):$("jobmsg");say(el,S.job.message,S.job.state==="error"?"bad":S.job.state==="done"?(/changed since/.test(S.job.message)&&!/No saved/.test(S.job.message)?"warn":"ok"):"warn")}
   $("log").textContent=S.log||"No activity yet.";
   $("where").textContent="Settings are stored in "+S.home;
   const sm=S.summary.filter(x=>Object.keys(x.counts).length);
-  $("summary").innerHTML=sm.length?sm.map(x=>'<div><b>'+esc(x.name)+'</b>: '+Object.entries(x.counts).map(([k,v])=>v+" "+k.replace(/_/g," ")).join(", ")+'</div>').join(""):"Nothing captured yet. Results appear after each deadline.";
+  $("summary").innerHTML=sm.length?sm.map(x=>'<div><b>'+esc(x.name)+'</b>: '+Object.entries(x.counts).map(([k,v])=>v+" "+k.replace(/_/g," ")).join(", ")+'</div>').join(""):"Nothing saved yet.";
   if(first&&S.suggestions.length){$("sugg").innerHTML='<details><summary>OneDrive / SharePoint folders on this computer</summary><div class="list">'+S.suggestions.map(p=>'<div class="item"><a href="#" data-p="'+esc(p)+'">'+esc(p)+'</a></div>').join("")+'</div></details>';
-    $("sugg").querySelectorAll("a").forEach(a=>a.onclick=e=>{e.preventDefault();$("folder").value=a.dataset.p})}
+    $("sugg").querySelectorAll("a").forEach(a=>a.onclick=e=>{e.preventDefault();$("folder").value=a.dataset.p;saveAll()})}
 }
 async function loadCourses(){
   try{const j=await post("/api/canvas/courses",{token:$("token").value,canvas_url:$("curl").value});
@@ -866,17 +1073,17 @@ $("course").onchange=async()=>{const sel=$("course"),id=sel.value;if(!id){$("ali
   }catch(e){$("alist").innerHTML='<div class="item bad">'+esc(e.message)+'</div>'}};
 function drawChosen(){$("chosen").innerHTML=chosen.length?chosen.map((c,i)=>'<div class="item"><span>'+esc(c.name)+'<small>'+esc(c.course||"")+" · due "+fmt(c.due_at)+'</small></span><button data-i="'+i+'">Remove</button></div>').join(""):'<div class="item"><small>No assignments yet.</small></div>';
   $("chosen").querySelectorAll("button").forEach(b=>b.onclick=()=>{chosen.splice(+b.dataset.i,1);drawChosen();post("/api/save",{assignments:chosen});$("course").onchange()})}
-$("browse").onclick=async()=>{const j=await post("/api/choose-folder");if(j.folder)$("folder").value=j.folder};
+$("browse").onclick=async()=>{const j=await post("/api/choose-folder");if(j.folder){$("folder").value=j.folder;saveAll()}};
 $("login").onclick=async()=>{await post("/api/login");refresh()};
-$("schedule").onclick=async()=>{try{await post("/api/save",{folder:$("folder").value.trim(),delay_minutes:$("delay").value,filename:$("fname").value,assignments:chosen});
-  await post("/api/schedule",{on:true});say($("schedMsg"),"Saved. Checking now, then every hour, even when this page is closed.","ok")}catch(e){say($("schedMsg"),e.message,"bad")}refresh()};
-$("off").onclick=async()=>{await post("/api/schedule",{on:false});say($("schedMsg"),"Turned off. Nothing will be captured until you turn it on again.","warn");refresh()};
-$("test").onclick=async()=>{try{await post("/api/save",{folder:$("folder").value.trim()});await post("/api/test-url",{url:$("testurl").value})}catch(e){say($("jobmsg"),e.message,"bad")}refresh()};
-$("runnow").onclick=async()=>{lastJob="run";try{await post("/api/save",{folder:$("folder").value.trim(),assignments:chosen});await post("/api/run-now")}catch(e){say($("jobmsg"),e.message,"bad")}refresh()};
-$("force").onclick=async()=>{lastJob="force";if(!confirm("Save a PDF of every student's current story now, ignoring deadlines?"))return;try{await post("/api/save",{folder:$("folder").value.trim(),assignments:chosen});await post("/api/run-now",{force:true})}catch(e){say($("jobmsg"),e.message,"bad")}refresh()};
-$("changes").onclick=async()=>{lastJob="changes";try{await post("/api/save",{folder:$("folder").value.trim(),assignments:chosen});await post("/api/run-now",{changes:true})}catch(e){say($("changemsg"),e.message,"bad")}refresh()};
+function saveAll(){return post("/api/save",{folder:$("folder").value.trim(),delay_minutes:$("delay").value,filename:$("fname").value,assignments:chosen})}
+["folder","delay","fname"].forEach(id=>$(id).onchange=()=>saveAll().catch(e=>say($("jobmsg"),e.message,"bad")));
+$("schedule").onclick=async()=>{try{await saveAll();await post("/api/schedule",{on:true});say($("schedMsg"),"On. The computer will save each assignment after its deadline, even when this page is closed.","ok")}catch(e){say($("schedMsg"),e.message,"bad")}refresh()};
+$("off").onclick=async()=>{await post("/api/schedule",{on:false});say($("schedMsg"),"Turned off. Nothing is saved unless you click Save unsaved now.","warn");refresh()};
+$("test").onclick=async()=>{lastJob="test";try{await saveAll();await post("/api/test-url",{url:$("testurl").value})}catch(e){say($("jobmsg"),e.message,"bad")}refresh()};
+$("unsaved").onclick=async()=>{lastJob="unsaved";try{if(!$("folder").value.trim())throw new Error("Choose a folder for the PDFs first (step 3).");await saveAll();await post("/api/run-now")}catch(e){say($("jobmsg"),e.message,"bad")}refresh()};
+$("changes").onclick=async()=>{lastJob="changes";try{await saveAll();await post("/api/run-now",{changes:true})}catch(e){say($("changemsg"),e.message,"bad")}refresh()};
 $("openfolder").onclick=()=>post("/api/open-folder");
-$("quit").onclick=async()=>{await post("/api/quit");document.body.innerHTML='<main><h1>Closed</h1><p class="lead">'+(S&&S.schedule_on?"The hourly check keeps running in the background. Open the app again to change settings.":"The schedule is off, so nothing will be captured.")+'</p></main>'};
+$("quit").onclick=async()=>{await post("/api/quit");document.body.innerHTML='<main><h1>Closed</h1><p class="lead">'+(S&&S.auto_on?"Automatic saving stays on: the computer saves each assignment after its deadline. Open the app again to change settings.":"Automatic saving is off. Open the app and click Save unsaved now to save PDFs.")+'</p></main>'};
 refresh(true);setInterval(()=>refresh(false),4000);
 </script></body></html>"""
 

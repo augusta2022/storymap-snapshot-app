@@ -556,8 +556,11 @@ def plan_jobs(cfg: dict, args) -> tuple[list, dict, dict]:
         m = ASSIGNMENT_URL_RE.search(str(a))
         only.add(m.group(2) if m else str(a).strip())
     force = getattr(args, "force", False)
+    # "Save unsaved now": everyone not yet saved, whatever the time. Students whose deadline
+    # hasn't come yet get a draft PDF in a Drafts subfolder, and are still saved at their deadline.
+    unsaved = getattr(args, "unsaved", False)
 
-    jobs = []  # (assignment_id, assignment, student, pdf filename)
+    jobs = []  # (assignment_id, assignment, student, pdf path relative to the assignment folder, "final" | "draft")
     per_assignment = {}
     course_names: dict[str, str] = {}
     for item in assignment_list(cfg):
@@ -579,24 +582,25 @@ def plan_jobs(cfg: dict, args) -> tuple[list, dict, dict]:
         for st in students:
             prev = a_state.get(st["user_id"], {})
             due = st["due"]
-            if due is None and not force:
+            draft = unsaved and due is not None and t_now < due
+            if due is None and not (force or unsaved):
                 skipped["nodue"] += 1
                 continue
             ready_at = (due or t_now) + delay
-            if not force and t_now < ready_at:
+            if not (force or unsaved) and t_now < ready_at:
                 skipped["waiting"] += 1
                 continue
-            if not force and t_now > ready_at + window:
+            if not (force or unsaved) and t_now > ready_at + window:
                 skipped["old"] += 1
                 continue
             if not st["url"]:
                 skipped["nolink"] += 1
-                if prev.get("status") != "captured":
+                if prev.get("status") not in ("captured", "draft_saved") and not draft:
                     a_state[st["user_id"]] = {**prev, "status": "no_link"}
                 continue
             if not is_arcgis(st["url"]):
                 skipped["notarcgis"] += 1
-                if prev.get("status") != "captured":
+                if prev.get("status") != "captured" and not draft:
                     a_state[st["user_id"]] = {**prev, "status": "not_arcgis", "url": st["url"],
                                               "note": "Not an ArcGIS link, so it wasn't opened. Check it by hand."}
                 continue
@@ -604,17 +608,21 @@ def plan_jobs(cfg: dict, args) -> tuple[list, dict, dict]:
             if already and prev.get("url") == st["url"]:
                 skipped["done"] += 1
                 continue  # done; keep the deadline copy, never overwrite it
-            if not already and prev.get("url") == st["url"] and prev.get("attempts", 0) >= int(snap.get("max_attempts", 24)):
+            if (not already and not unsaved and prev.get("url") == st["url"]
+                    and prev.get("attempts", 0) >= int(snap.get("max_attempts", 24))):
                 continue
             base = clean_filename(cfg.get("naming", {}).get("filename", "{name}_{section}").format(
                 name=st["name"], section=st["section"], last_first=st["sortable_name"], user_id=st["user_id"]))
+            if draft:
+                jobs.append((aid, assignment, st, f"Drafts/{base}_draft-{dt.datetime.now().strftime('%Y%m%d-%H%M')}.pdf", "draft"))
+                continue
             if already:  # resubmitted a different link after we captured: keep both
                 base += "_resubmitted-" + t_now.strftime("%Y%m%d-%H%M")
             name, n = base, 2
             while f"{name}.pdf" in used_names and prev.get("file") != f"{name}.pdf":
                 name, n = f"{base}_{n}", n + 1
             used_names.add(f"{name}.pdf")
-            jobs.append((aid, assignment, st, f"{name}.pdf"))
+            jobs.append((aid, assignment, st, f"{name}.pdf", "final"))
         why = {"waiting": "deadline (+ delay) not reached yet", "old": f"deadline more than {window.days} days ago, so skipped",
                "nodue": "no due date in Canvas", "nolink": "no link submitted",
                "notarcgis": "submitted a non-ArcGIS link (not opened; check by hand)", "done": "already saved"}
@@ -622,7 +630,7 @@ def plan_jobs(cfg: dict, args) -> tuple[list, dict, dict]:
         if notes:
             log("  " + "; ".join(notes))
         if skipped["old"]:
-            log("  (To save old submissions anyway, use 'capture everyone now'. The PDF will show today's version.)")
+            log("  (To save old submissions anyway, use 'Save unsaved now'. The PDF will show today's version.)")
     return jobs, per_assignment, state
 
 
@@ -643,7 +651,8 @@ async def run(args):
     t_now = now_utc()
     jobs, per_assignment, state = plan_jobs(cfg, args)
 
-    log(f"\n{len(jobs)} link(s) to capture now")
+    drafts = sum(1 for j in jobs if j[4] == "draft")
+    log(f"\n{len(jobs)} link(s) to capture now" + (f", {drafts} of them as drafts (deadline not reached)" if drafts else ""))
     from playwright.async_api import async_playwright
 
     async with async_playwright() as p:
@@ -653,13 +662,22 @@ async def run(args):
         sem = asyncio.Semaphore(parallel)
 
         async def do(job):
-            aid, assignment, st, fname = job
+            aid, assignment, st, fname, kind = job
             async with sem:
                 stamp_dt = now_utc()
                 stamp = stamp_dt.strftime("%Y-%m-%d %H:%M UTC")
                 path = OUTPUT / folder_name(assignment) / fname
                 res = await capture(context, st["url"], path, stamp, cfg)
                 prev = state[aid].get(st["user_id"], {})
+                if kind == "draft":  # never counts as the deadline copy
+                    if res["status"] == "captured":
+                        state[aid][st["user_id"]] = {
+                            "status": "draft_saved", "url": st["url"], "draft_file": fname,
+                            "drafted_at": stamp_dt.isoformat(timespec="minutes"),
+                            "note": f"Draft only, saved before the deadline: {fname}"}
+                    log(f"  {'✓' if res['status']=='captured' else '✗'} {st['name']} [{st['section']}] "
+                        f"draft {res['status']} {res['note']}")
+                    return
                 if res["status"] == "captured":
                     entry = {"status": "captured", "url": st["url"], "file": fname,
                              "captured_at": stamp_dt.isoformat(timespec="minutes"),
@@ -685,9 +703,9 @@ async def run(args):
         write_manifest(assignment, students, state.get(aid, {}), delay, t_now)
 
     new_by_key = {}
-    for aid, _, st, fname in jobs:
+    for aid, _, st, fname, kind in jobs:
         e = state[aid].get(st["user_id"], {})
-        if e.get("status") == "captured" and e.get("file") == fname:
+        if e.get("file" if kind == "final" else "draft_file") == fname and e.get("status") in ("captured", "draft_saved"):
             new_by_key.setdefault(aid, []).append(fname)
     publish(cfg, per_assignment, new_by_key, args)
 
@@ -704,16 +722,17 @@ def publish(cfg: dict, per_assignment: dict, new_by_key: dict, args):
         new_files = new_by_key.get(aid, [])
         if not new_files and not force_manifest:
             continue
-        for f in [OUTPUT / folder / n for n in new_files] + [OUTPUT / folder / "_manifest.csv"]:
+        for rel in new_files + ["_manifest.csv"]:  # rel may include a subfolder (Drafts/...)
+            f = OUTPUT / folder / rel
             if not f.exists():
                 continue
             if copy_out:
-                dest = copy_out / folder / f.name
+                dest = copy_out / folder / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                if f.name == "_manifest.csv" or not dest.exists():
+                if rel == "_manifest.csv" or not dest.exists():
                     shutil.copy2(f, dest)
             if sp:
-                sp.upload(f, f"{folder}/{f.name}")
+                sp.upload(f, f"{folder}/{rel}")
         where = " and ".join(x for x in [f"'{copy_out}'" if copy_out else "", "SharePoint" if sp else ""] if x)
         if where:
             log(f"Copied {len(new_files)} PDF(s) + manifest for '{assignment['name']}' to {where}")

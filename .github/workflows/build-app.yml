@@ -5,6 +5,7 @@ name: Build desktop app
 # Each zip gets a signed build-provenance attestation and a published SHA-256, so
 # anyone can check it was built by this workflow from this repository's code.
 # Run it from Actions -> Build desktop app -> Run workflow whenever snapshot.py or app.py changes.
+# On Windows it first checks that the deadline timer really installs in Task Scheduler.
 on:
   workflow_dispatch:
 
@@ -29,6 +30,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt pyinstaller
+      - name: Test the deadline timer in Task Scheduler (Windows)
+        if: runner.os == 'Windows'
+        run: python tests/test_windows_timers.py
       - name: Build
         run: >-
           pyinstaller --noconfirm --windowed --name "StoryMap Snapshot"
