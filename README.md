@@ -6,9 +6,9 @@ Shortly after each student's deadline, it saves their StoryMap as a PDF (`Jane-D
 
 ## Download
 
-**[Latest Mac and Windows downloads](../../releases/tag/app)**
+**[Download page](https://augusta2022.github.io/storymap-snapshot-app/download.html)**. You can also get the zips straight from the [latest release](https://github.com/augusta2022/storymap-snapshot-app/releases/tag/app).
 
-Setup takes about 10 minutes; see the **[setup guide](APP-GUIDE.md)**. The same guide is inside the app.
+Setup takes about 10 minutes; see the **[setup guide](https://github.com/augusta2022/storymap-snapshot-app/blob/main/APP-GUIDE.md)**. The same guide is inside the app.
 
 ## What's here
 
