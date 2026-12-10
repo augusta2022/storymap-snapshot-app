@@ -9,13 +9,13 @@ It takes about 10 minutes to set up. No technical knowledge is needed.
 - Google Chrome or Microsoft Edge (every Windows PC already has Edge)
 - Instructor or TF access to the course in Canvas
 
-**Jump to:** [Setup](#1-open-the-app) · [**Reading the results**](#reading-the-results) · [Before grading: check for changes](#before-grading-check-for-changes) · [If something goes wrong](#if-something-goes-wrong)
+**Jump to:** [Setup](#1-download-and-open-the-app) · [**Reading the results**](#reading-the-results) · [Before grading: check for changes](#before-grading-check-for-changes) · [If something goes wrong](#if-something-goes-wrong)
 
 ---
 
-## 1. Open the app
+## 1. Download and open the app
 
-Double-click the zip you downloaded to unzip it.
+Download the zip for your computer from the **[download page](https://augusta2022.github.io/storymap-snapshot-app/download.html)**, then double-click it to unzip it.
 
 **Mac**
 1. Drag **StoryMap Snapshot** into your **Applications** folder. (This matters: the hourly check can't run from Downloads.)
@@ -123,6 +123,8 @@ Under **Test or run now**:
 The app never overwrites a PDF. If a student submits a different link after their PDF was made, the app saves the new one too, with `_resubmitted` in the name.
 
 ## Changing things later
+
+**To update to a new version:** download it again from the [download page](https://augusta2022.github.io/storymap-snapshot-app/download.html) and replace the old app (Mac: in Applications; Windows: the folder in Documents). Your settings are kept. Then open the app once, so macOS can ask about the Keychain while you're there (click **Always Allow**).
 
 Open the app again: double-click it as in step 1. You can then:
 - add or remove assignments
