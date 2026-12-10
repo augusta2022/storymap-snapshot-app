@@ -21,6 +21,10 @@ ul,ol{margin:0;padding-left:22px}li{margin:4px 0}
 .btn small{font-weight:400;opacity:.85}
 .meta{color:var(--muted);font-size:14px;margin:0}
 .meta+.meta{margin-top:8px}
+details.sums{margin-top:12px;font-size:14px;color:var(--muted)}
+details.sums summary{cursor:pointer}
+details.sums code.inline{display:inline-block;max-width:100%;overflow-x:auto;vertical-align:bottom;word-break:normal;white-space:nowrap;padding:1px 6px;margin:2px 0;font-size:12px}
+details.sums code{display:block;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;color:var(--ink);background:#f1f3f7;border-radius:6px;padding:8px 10px;margin-top:8px}
 .tabs{display:flex;gap:6px;margin:0 0 14px;border-bottom:1px solid var(--line)}
 .tabs button{font:inherit;background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;cursor:pointer;color:var(--muted)}
 .tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--ink);font-weight:600}
@@ -47,12 +51,18 @@ footer{color:var(--muted);font-size:14px;text-align:center;margin-top:28px}
 
 <section aria-labelledby="dlh">
   <h2 id="dlh">Download</h2>
+  <p class="meta" style="margin-bottom:12px">Version of December 9, 2026 · built by GitHub from commit <a id="commit" href="#"><code>4a3bbe3</code></a></p>
   <div class="dl">
     <a id="primary" class="btn primary" href="#">Download</a>
     <a id="secondary" class="btn secondary" href="#">Download</a>
   </div>
-  <p class="meta">About 80 MB. You need Google Chrome or Microsoft Edge, and instructor or TF access to your course in Canvas.</p>
+  <p class="meta">About 70 MB. You need Google Chrome or Microsoft Edge, and instructor or TF access to your course in Canvas.</p>
   <p class="meta">The Mac version is for Macs with an Apple chip (2020 or newer). To check, open the Apple menu → <b>About This Mac</b>; it should say <b>Chip: Apple M…</b></p>
+  <details class="sums"><summary>Checksums (SHA-256), for checking a download</summary>
+    <code>66296f625af658be3192146e6c203bc228ab8f2dc810f3786a0a2bd592473de7&nbsp; StoryMap-Snapshot-Mac.zip</code>
+    <code>29b1514411598abad5e6823efcb72711c028c56f4c50dc28b45fa6c016ac146f&nbsp; StoryMap-Snapshot-Windows.zip</code>
+    <p style="margin:8px 0 0">On a Mac, in Terminal: <code class="inline">shasum -a 256 StoryMap-Snapshot-Mac.zip</code><br>On Windows, in PowerShell: <code class="inline">Get-FileHash StoryMap-Snapshot-Windows.zip</code><br>The result should match the line above (Windows shows it in capital letters; that's fine).</p>
+  </details>
 </section>
 
 <section aria-labelledby="insth">
@@ -123,6 +133,7 @@ s.href = files[other].url; s.innerHTML = files[other].label.replace("Download fo
 document.getElementById("guide").href = `${base}/blob/main/APP-GUIDE.md`;
 document.getElementById("all").href = `${base}/releases/tag/app`;
 document.getElementById("verify").href = `${base}/releases/tag/app`;
+document.getElementById("commit").href = `${base}/commit/4a3bbe384949df7f3391bff95f9a06c0d38e7542`;
 
 function show(which) {
   for (const k of ["mac", "win"]) {
