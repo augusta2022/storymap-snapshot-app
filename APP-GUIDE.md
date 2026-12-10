@@ -128,7 +128,25 @@ The app never overwrites a PDF. If a student submits a different link after thei
 
 ## Changing things later
 
-**To update to a new version:** download it again from the [download page](https://augusta2022.github.io/storymap-snapshot-app/download.html) and replace the old app (Mac: in Applications; Windows: the folder in Documents). Your settings are kept. Then open the app once, so macOS can ask about the Keychain while you're there (click **Always Allow**).
+### Updating to a new version
+
+Your settings, sign-ins and saved PDFs are kept when you update. Don't update during the hour after a deadline, while the app may be saving PDFs.
+
+**Mac**
+1. Open the app and click **Close app**.
+2. Download the new zip from the [download page](https://augusta2022.github.io/storymap-snapshot-app/download.html) and double-click it to unzip.
+3. In Finder, drag the new **StoryMap Snapshot** into **Applications**. When asked, click **Replace**.
+4. Open it from Applications. If macOS warns about the app again, follow step 1 above. If it asks about the Keychain, enter your Mac password and click **Always Allow**.
+5. Check step 6 on the settings page says **"On: checking every hour"**. If not, click **Save and turn on**.
+
+**Windows**
+1. Open the app and click **Close app**.
+2. Download the new zip from the [download page](https://augusta2022.github.io/storymap-snapshot-app/download.html), right-click it and choose **Extract All…**
+3. In **Documents**, delete the old **StoryMap Snapshot** folder, then move the new one there. Keep the same name and place: the hourly check looks for the app there.
+4. Open **StoryMap Snapshot.exe**. If Windows shows the blue warning again, click **More info → Run anyway**.
+5. Check step 6 on the settings page says **"On: checking every hour"**. If not, click **Save and turn on**.
+
+### Changing settings
 
 Open the app again: double-click it as in step 1. You can then:
 - add or remove assignments
