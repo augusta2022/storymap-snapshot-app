@@ -26,6 +26,8 @@ Download the zip for your computer from the **[download page](https://augusta202
 1. Move the unzipped **StoryMap Snapshot** folder into **Documents**. (Not Downloads.)
 2. Open the folder and double-click **StoryMap Snapshot.exe**. If a blue "Windows protected your PC" box appears, click **More info → Run anyway**.
 
+> **Windows is less tested.** The Windows version is built from the same code as the Mac one, but it hasn't been tried on a real Windows PC yet. Before you rely on it, try it well before the deadline: make a test PDF (**Try it first**, step 6), click **Save and turn on**, and check that the page says **"On: checking every hour"**. Windows also doesn't show the "Saved N PDFs" pop-up, so check **Status** or the PDF folder instead. If something doesn't work, send the **Activity log** (or the file *%APPDATA%\StoryMap Snapshot\log.txt*) to whoever shared the app with you.
+
 The app opens a settings page in your web browser. Everything below happens on that page.
 
 > **About these warnings.** Apple and Microsoft show them for any app that isn't signed with a paid developer certificate, and this one isn't. Clicking past them means you're trusting where you got it from. Only download it from the official download page or the project's GitHub release. If your IT team wants to check a download, the release page explains how to confirm it was built from the published code.
@@ -139,6 +141,7 @@ Open the app again: double-click it as in step 1. You can then:
 - **The status shows "no access" for many students:** your ArcGIS sign-in has probably expired. Sign in again (step 5). The app then retries on its own.
 - **Some maps are blank in a PDF:** the student shared those maps only with themselves. 3D scenes can also come out blank.
 - **Nothing happened at the deadline:** check the computer was awake. Open the app and look at **Status → Activity log**.
+- **Something fails on Windows:** the Windows version hasn't been tested much yet (see step 1). Copy the **Activity log**, or the file *%APPDATA%\StoryMap Snapshot\log.txt*, and send it to whoever shared the app with you.
 - **macOS asks to let the app "update or delete other applications":** click **Don't Allow**. The app doesn't need it. The request most likely comes from Chrome's own updater, which wakes up when the app uses Chrome to make PDFs.
 
 To remove the app completely: open it, click **Turn off**, then delete it. On a Mac, also delete the folder *~/Library/Application Support/StoryMap Snapshot*. On Windows, delete *%APPDATA%\StoryMap Snapshot*.
