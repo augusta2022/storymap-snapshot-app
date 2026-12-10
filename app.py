@@ -141,8 +141,18 @@ def load_session() -> dict | None:
         return None
 
 
+def _read_settings_file() -> dict | None:
+    for _ in range(5):  # another process may be swapping the file in right now
+        try:
+            return json.loads(SETTINGS.read_text())
+        except (OSError, ValueError):
+            time.sleep(0.2)
+    return None
+
+
 def load_settings() -> dict:
-    s = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {
+    s = _read_settings_file() if SETTINGS.exists() else None
+    s = s or {
         "canvas_url": "https://canvas.harvard.edu", "assignments": [],
         "folder": "", "delay_minutes": 60, "filename": "{name}_{section}"}
     if s.get("token"):  # older versions kept the token in the file: move it to the keychain
@@ -157,11 +167,13 @@ def save_settings(s: dict):
     token = s.pop("token", None)
     if token and token != secret_get("canvas-token"):
         secret_set("canvas-token", token)
-    SETTINGS.write_text(json.dumps(s, indent=2))
+    tmp = SETTINGS.with_name("settings.json.tmp")  # write then swap: a reader never sees half a file
+    tmp.write_text(json.dumps(s, indent=2))
     try:
-        os.chmod(SETTINGS, 0o600)
+        os.chmod(tmp, 0o600)
     except OSError:
         pass
+    os.replace(tmp, SETTINGS)
 
 
 def migrate_old_session():
@@ -242,7 +254,7 @@ def do_run(force_assignment: str | None = None, force_all: bool = False, changes
     s = load_settings()
     if not s.get("assignments") or not s.get("token"):
         return "Nothing to do yet: no assignments chosen."
-    if LOCK.exists() and time.time() - LOCK.stat().st_mtime < 3 * 3600:
+    if lock_active():
         return "Another capture is still running."
     LOCK.write_text(str(os.getpid()))
     trim_log()
@@ -277,9 +289,42 @@ def do_run(force_assignment: str | None = None, force_all: bool = False, changes
         LOCK.unlink(missing_ok=True)
 
 
+def _pid_alive(pid: int) -> bool:
+    if IS_WIN:
+        import ctypes
+
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+
+
+def lock_active() -> bool:
+    """Is a save running right now? (A lock left by a process that was killed doesn't count.)"""
+    try:
+        if time.time() - LOCK.stat().st_mtime > 3 * 3600:
+            return False
+        return _pid_alive(int(LOCK.read_text().strip() or 0))
+    except (OSError, ValueError):
+        return False
+
+
 def _state() -> dict:
     p = HOME / "captured.json"
-    return json.loads(p.read_text() or "{}") if p.exists() else {}
+    try:
+        return json.loads(p.read_text() or "{}") if p.exists() else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def count_captured() -> int:
@@ -341,56 +386,78 @@ def parse_due(v) -> dt.datetime | None:
         return None
 
 
+def due_dates(a: dict) -> list[str]:
+    """Every deadline of an assignment: the main one plus section/student overrides from Canvas."""
+    return a.get("due_dates") or ([a["due_at"]] if a.get("due_at") else [])
+
+
 def refresh_deadlines(s: dict) -> bool:
-    """Ask Canvas for each chosen assignment's current deadline (it may have moved)."""
+    """Ask Canvas for each chosen assignment's current deadlines (they may have moved)."""
     changed = False
     for a in s.get("assignments", []):
         m = snapshot.ASSIGNMENT_URL_RE.search(a.get("url", ""))
         if not m or not s.get("token"):
             continue
         try:
-            due = canvas_get(s, f"/courses/{m.group(1)}/assignments/{m.group(2)}").get("due_at")
+            info = canvas_get(s, f"/courses/{m.group(1)}/assignments/{m.group(2)}?include[]=all_dates")
         except Exception as e:
             print(f"Couldn't read the deadline of {a.get('name', a['url'])}: {e}", flush=True)
             continue
-        if due != a.get("due_at"):
-            a["due_at"], changed = due, True
+        dates = sorted({d for d in [info.get("due_at")] + [x.get("due_at") for x in info.get("all_dates") or []] if d})
+        if info.get("due_at") != a.get("due_at") or dates != a.get("due_dates"):
+            a["due_at"], a["due_dates"], changed = info.get("due_at"), dates, True
     if changed:
         save_settings(s)
     return changed
 
 
-def _fire_at(s: dict, a: dict) -> dt.datetime | None:
-    due = parse_due(a.get("due_at"))
-    return due + dt.timedelta(minutes=int(s.get("delay_minutes", 60))) if due else None
+RETRIES = (0, 60, 180)  # minutes after the first save: try again for stories that failed (no network yet, etc.)
+
+
+def _fire_times(s: dict, a: dict) -> list[tuple[str, dt.datetime]]:
+    """(deadline, first save time) for each of the assignment's deadlines."""
+    delay = dt.timedelta(minutes=int(s.get("delay_minutes", 60)))
+    return [(d, parse_due(d) + delay) for d in due_dates(a) if parse_due(d)]
+
+
+def _ceil_minute(t: dt.datetime) -> dt.datetime:
+    # a timer that fires before the deadline (+ minutes) would find nothing to do
+    return (t + dt.timedelta(seconds=59, microseconds=999999)).astimezone().replace(second=0, microsecond=0)
 
 
 def upcoming_saves(s: dict) -> list[dict]:
-    """The timers to set: one per deadline still to come, in local time."""
+    """First save time of each deadline still to come, in local time (what the page shows)."""
     now = dt.datetime.now(dt.timezone.utc)
-    out = []
-    for a in s.get("assignments", []):
-        t = _fire_at(s, a)
-        if t and t > now:
-            # round up to the minute: a timer that fires before the deadline (+ minutes) would find nothing to do
-            at = (t + dt.timedelta(seconds=59, microseconds=999999)).astimezone().replace(second=0, microsecond=0)
-            out.append({"at": at, "name": a.get("name", "")})
+    out = [{"at": _ceil_minute(t), "name": a.get("name", "")}
+           for a in s.get("assignments", []) for _, t in _fire_times(s, a) if t > now]
     return sorted(out, key=lambda x: x["at"])
 
 
-def pending_assignments(s: dict) -> list[dict]:
-    """Assignments whose deadline (+ minutes) has passed but that no timer has handled yet."""
+def timer_times(s: dict) -> list[dt.datetime]:
+    """Every timer to set: each deadline's first save and its retries, still to come."""
+    now = dt.datetime.now(dt.timezone.utc)
+    times = {_ceil_minute(t + dt.timedelta(minutes=r)) for a in s.get("assignments", [])
+             for _, t in _fire_times(s, a) for r in RETRIES if t + dt.timedelta(minutes=r) > now}
+    return sorted(times)
+
+
+def _done(a: dict) -> set:
+    return set(a.get("auto_done") or []) | ({a["auto_done_for"]} if a.get("auto_done_for") else set())
+
+
+def pending_assignments(s: dict) -> list[tuple[dict, list[tuple[str, dt.datetime]]]]:
+    """Assignments with a deadline (+ minutes) that has passed but that no timer has finished yet."""
     now = dt.datetime.now(dt.timezone.utc)
     out = []
     for a in s.get("assignments", []):
-        t = _fire_at(s, a)
-        if t and t <= now < t + dt.timedelta(days=WATCH_DAYS) and a.get("auto_done_for") != a.get("due_at"):
-            out.append(a)
+        due = [(d, t) for d, t in _fire_times(s, a) if t <= now < t + dt.timedelta(days=WATCH_DAYS) and d not in _done(a)]
+        if due:
+            out.append((a, due))
     return out
 
 
 def _timer_spec(s: dict) -> list[str]:
-    return [x["at"].strftime("%Y-%m-%dT%H:%M") for x in upcoming_saves(s)] + [" ".join(own_command())]
+    return [t.strftime("%Y-%m-%dT%H:%M") for t in timer_times(s)] + [" ".join(own_command())]
 
 
 def _run_quiet(cmd: list[str]):
@@ -436,10 +503,24 @@ def timers_install(s: dict, force: bool = False) -> bool:
     spec = _timer_spec(s)
     if not force and s.get("installed_timers") == spec and timers_present():
         return False
-    problem = schedule_problem()
-    if problem:
-        raise RuntimeError(problem)
-    times = [x["at"] for x in upcoming_saves(s)]
+    try:
+        problem = schedule_problem()
+        if problem:
+            raise RuntimeError(problem)
+        if IS_MAC and lock_active():  # resetting the timer would stop the save that is running now
+            raise RuntimeError("A save is running right now. Try again in a few minutes.")
+        _install(timer_times(s))
+    except Exception as e:
+        s["timer_error"] = str(e)
+        save_settings(s)
+        raise
+    s["installed_timers"] = spec
+    s.pop("timer_error", None)
+    save_settings(s)
+    return True
+
+
+def _install(times: list[dt.datetime]):
     if IS_MAC:
         import plistlib
 
@@ -448,7 +529,8 @@ def timers_install(s: dict, force: bool = False) -> bool:
         plist = {"Label": LAUNCH_LABEL, "ProgramArguments": own_command() + ["--auto"],
                  "RunAtLoad": True,  # at login: catch up on a deadline missed while the computer was off
                  "StandardOutPath": str(HOME / "schedule-output.txt"), "StandardErrorPath": str(HOME / "schedule-output.txt"),
-                 "ProcessType": "Background"}
+                 "ProcessType": "Background",
+                 "AbandonProcessGroup": True}  # let the timer reset itself after a run (see after_auto_run)
         if times:
             plist["StartCalendarInterval"] = [{"Month": t.month, "Day": t.day, "Hour": t.hour, "Minute": t.minute} for t in times]
         if os.environ.get("SNAPSHOT_APP_HOME"):
@@ -472,9 +554,6 @@ def timers_install(s: dict, force: bool = False) -> bool:
                     raise RuntimeError(r.stderr.strip() or r.stdout.strip())
     else:
         raise RuntimeError("Automatic saving works on Mac and Windows only.")
-    s["installed_timers"] = spec
-    save_settings(s)
-    return True
 
 
 def _remove_windows_task():
@@ -504,7 +583,7 @@ def timers_present() -> bool:
 
 def migrate_schedule(s: dict):
     """Older versions checked every hour. Replace that with deadline timers, once, keeping it 'on'."""
-    if s.get("schedule_version") == 2:
+    if s.get("schedule_version") == 2 or lock_active():  # if a save is running, do it next time
         return
     had_hourly = False
     if IS_MAC and not _TEST:
@@ -521,9 +600,7 @@ def migrate_schedule(s: dict):
         s["auto_save"] = True
         now = dt.datetime.now(dt.timezone.utc)
         for a in s.get("assignments", []):  # the hourly check already handled deadlines that passed
-            t = _fire_at(s, a)
-            if t and t <= now:
-                a["auto_done_for"] = a.get("due_at")
+            a["auto_done"] = sorted(_done(a) | {d for d, t in _fire_times(s, a) if t <= now})
     save_settings(s)
     if had_hourly:
         print("Replaced the hourly check with deadline timers.", flush=True)
@@ -536,19 +613,44 @@ def do_auto() -> str:
         s["auto_save"] = True  # started by an older version's hourly check: it was on
     if not s.get("auto_save") or not s.get("assignments") or not s.get("token"):
         return "Automatic saving is off."
-    refresh_deadlines(s)
-    due = pending_assignments(s)
-    if not due:
-        return "No deadline to handle right now."
-    msg = do_run(only=[a["url"] for a in due])
-    if msg.startswith("Done"):
-        s = load_settings()
-        urls = {a["url"] for a in due}
-        for a in s.get("assignments", []):
-            if a["url"] in urls:
-                a["auto_done_for"] = a.get("due_at")
-        save_settings(s)
-    return msg
+    try:
+        refresh_deadlines(s)
+        due = pending_assignments(s)
+        if not due:
+            return "No deadline to handle right now."
+        msg = do_run(only=[a["url"] for a, _ in due])
+        if msg.startswith("Done"):
+            state, now = _state(), dt.datetime.now(dt.timezone.utc)
+            s = load_settings()
+            by_url = {a["url"]: a for a in s.get("assignments", [])}
+            for a, dues in due:
+                m = snapshot.ASSIGNMENT_URL_RE.search(a["url"])
+                entries = state.get(f"{m.group(1)}-{m.group(2)}", {}).values() if m else []
+                failed = any(e.get("status") in ("error", "no_access") for e in entries)
+                for d, t in dues:
+                    # finished, unless some stories failed and a retry timer is still to come
+                    if not failed or now >= t + dt.timedelta(minutes=RETRIES[-1] - 10):
+                        mine = by_url.get(a["url"])
+                        if mine is not None:
+                            mine["auto_done"] = sorted(_done(mine) | {d})
+            save_settings(s)
+        return msg
+    finally:
+        after_auto_run()
+
+
+def after_auto_run():
+    """If deadlines moved, reset the timers. Not from inside this timer run (on a Mac that would stop it):
+    a helper does it a few seconds after this process has ended."""
+    s = load_settings()
+    if not s.get("auto_save") or s.get("installed_timers") == _timer_spec(s):
+        return
+    try:
+        flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if IS_WIN else 0
+        subprocess.Popen(own_command() + ["--reset-timers"], start_new_session=not IS_WIN, creationflags=flags,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    except Exception as e:
+        print(f"Couldn't reset the deadline timers: {e}", flush=True)
 
 
 # --------------------------------------------------------------------------- Canvas helpers for the settings page
@@ -664,7 +766,7 @@ def page_state() -> dict:
         last = "\n".join(lines[-40:])
     return {
         "settings": {**s, "token": "", "has_token": bool(s.get("token"))},
-        "auto_on": bool(s.get("auto_save")), "schedule_problem": schedule_problem(),
+        "auto_on": bool(s.get("auto_save")), "schedule_problem": schedule_problem(), "timer_error": s.get("timer_error", ""),
         "upcoming": [{"at": x["at"].strftime("%a %b %-d, %-I:%M %p") if not IS_WIN else x["at"].strftime("%a %b %d, %I:%M %p"),
                       "name": x["name"]} for x in upcoming_saves(s)],
         "browser": detect_browser_channel(), "os": "mac" if IS_MAC else "windows" if IS_WIN else "other",
@@ -825,9 +927,10 @@ class Handler(BaseHTTPRequestHandler):
                 s["delay_minutes"] = max(0, int(b["delay_minutes"]))
             if "assignments" in b:
                 old = {a["url"]: a for a in s.get("assignments", [])}
-                # keep what the timers know about assignments already chosen
-                s["assignments"] = [{**{k: v for k, v in old.get(a["url"], {}).items() if k == "auto_done_for"}, **a}
-                                    for a in b["assignments"]]
+                # the page only says which assignments; keep what the app itself knows (deadlines from Canvas,
+                # which deadlines the timers finished), which may be newer than the page's copy
+                s["assignments"] = [{**a, **old[a["url"]], "name": a.get("name", old[a["url"]].get("name"))}
+                                    if a.get("url") in old else a for a in b["assignments"]]
             save_settings(s)
             if s.get("auto_save"):
                 try:
@@ -851,12 +954,10 @@ class Handler(BaseHTTPRequestHandler):
                 refresh_deadlines(s)
                 now = dt.datetime.now(dt.timezone.utc)
                 for a in s.get("assignments", []):  # turning it on now doesn't reach back to past deadlines
-                    t = _fire_at(s, a)
-                    if t and t <= now:
-                        a["auto_done_for"] = a.get("due_at")
+                    a["auto_done"] = sorted(_done(a) | {d for d, t in _fire_times(s, a) if t <= now})
                 s["auto_save"] = True
                 save_settings(s)
-                timers_install(s, force=True)
+                timers_install(s, force=True)  # raises if it can't; the page shows why
             else:
                 s["auto_save"] = False
                 save_settings(s)
@@ -907,9 +1008,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--auto", action="store_true", help="save assignments whose deadline just passed (what the timers run)")
     ap.add_argument("--run", action="store_true", help=argparse.SUPPRESS)  # what older versions' hourly check runs
+    ap.add_argument("--reset-timers", action="store_true", help=argparse.SUPPRESS)  # see after_auto_run
     a, _ = ap.parse_known_args()  # macOS may pass extra -psn_ arguments
     migrate_old_session()
-    if a.auto or a.run:
+    if a.reset_timers:
+        time.sleep(5)  # let the timer run that started us finish first
+        try:
+            timers_install(load_settings())
+        except Exception as e:
+            print(f"Couldn't reset the deadline timers: {e}", flush=True)
+    elif a.auto or a.run:
         print(do_auto(), flush=True)
     else:
         # Read the secrets now, while someone is looking: after an update macOS may ask once
@@ -920,7 +1028,10 @@ def main():
             migrate_schedule(s)
             if s.get("auto_save"):
                 refresh_deadlines(s)
-                reinstalled = timers_install(s)
+                try:
+                    reinstalled = timers_install(s)
+                except Exception:
+                    reinstalled = False  # shown on the page (timer_error)
                 # A deadline missed while the computer was off. On a Mac, reinstalling already ran it.
                 if pending_assignments(s) and not (IS_MAC and reinstalled):
                     start_job("auto")
@@ -1046,6 +1157,7 @@ async function refresh(first){
   $("schedule").hidden=S.auto_on;$("off").hidden=!S.auto_on;
   $("upcoming").innerHTML=S.auto_on?(S.upcoming.length?"Next automatic saves:<br>"+S.upcoming.map(u=>esc(u.at)+" · "+esc(u.name)).join("<br>"):"No deadlines coming up for the chosen assignments."):"";
   if(S.schedule_problem)say($("schedMsg"),S.schedule_problem,"bad");
+  else if(S.auto_on&&S.timer_error)say($("schedMsg"),"Automatic saving is on, but the timer couldn't be set: "+S.timer_error,"bad");
   if(!S.browser)say($("schedMsg"),"Install Google Chrome or Microsoft Edge; the app uses it to make the PDFs.","bad");
   if(S.job.message){const el=lastJob==="changes"?$("changemsg"):$("jobmsg");say(el,S.job.message,S.job.state==="error"?"bad":S.job.state==="done"?(/changed since/.test(S.job.message)&&!/No saved/.test(S.job.message)?"warn":"ok"):"warn")}
   $("log").textContent=S.log||"No activity yet.";

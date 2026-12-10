@@ -114,7 +114,9 @@ def load_state() -> dict:
 
 def save_state(state: dict):
     STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    STATE_PATH.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+    tmp = STATE_PATH.with_name(STATE_PATH.name + ".tmp")  # write then swap, so a reader never sees half a file
+    tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, STATE_PATH)
 
 
 # --------------------------------------------------------------------------- Canvas
@@ -614,7 +616,14 @@ def plan_jobs(cfg: dict, args) -> tuple[list, dict, dict]:
             base = clean_filename(cfg.get("naming", {}).get("filename", "{name}_{section}").format(
                 name=st["name"], section=st["section"], last_first=st["sortable_name"], user_id=st["user_id"]))
             if draft:
-                jobs.append((aid, assignment, st, f"Drafts/{base}_draft-{dt.datetime.now().strftime('%Y%m%d-%H%M')}.pdf", "draft"))
+                if already:  # has a real copy already (and resubmitted early): keep that; the new link is saved at the deadline
+                    continue
+                dbase = f"Drafts/{base}_draft-{dt.datetime.now().strftime('%Y%m%d-%H%M')}"
+                name, n = dbase, 2
+                while f"{name}.pdf" in used_names:  # two students with the same name, same minute
+                    name, n = f"{dbase}_{n}", n + 1
+                used_names.add(f"{name}.pdf")
+                jobs.append((aid, assignment, st, f"{name}.pdf", "draft"))
                 continue
             if already:  # resubmitted a different link after we captured: keep both
                 base += "_resubmitted-" + t_now.strftime("%Y%m%d-%H%M")
@@ -672,7 +681,7 @@ async def run(args):
                 if kind == "draft":  # never counts as the deadline copy
                     if res["status"] == "captured":
                         state[aid][st["user_id"]] = {
-                            "status": "draft_saved", "url": st["url"], "draft_file": fname,
+                            **prev, "status": "draft_saved", "url": st["url"], "draft_file": fname,
                             "drafted_at": stamp_dt.isoformat(timespec="minutes"),
                             "note": f"Draft only, saved before the deadline: {fname}"}
                     log(f"  {'✓' if res['status']=='captured' else '✗'} {st['name']} [{st['section']}] "
