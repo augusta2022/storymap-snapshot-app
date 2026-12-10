@@ -35,6 +35,9 @@ import snapshot
 APP_NAME = "StoryMap Snapshot"
 IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform.startswith("win")
+# On Windows, running a console program (schtasks, powershell) from this windowed app flashes a black
+# console window unless it is started with CREATE_NO_WINDOW.
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WIN else {}
 LAUNCH_LABEL = "edu.storymap-snapshot.hourly"
 
 
@@ -341,9 +344,10 @@ def schedule_on() -> str:
     if IS_WIN:
         tr = " ".join(f'"{c}"' for c in cmd)
         r = subprocess.run(["schtasks", "/Create", "/TN", APP_NAME, "/SC", "HOURLY", "/MO", "1", "/TR", tr, "/F"],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, **NO_WINDOW)
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or r.stdout.strip())
+        _schedule_cache.clear()
         return "on"
     raise RuntimeError("Automatic scheduling works on Mac and Windows only.")
 
@@ -354,14 +358,24 @@ def schedule_off():
             subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(plist_path())], capture_output=True)
         plist_path().unlink(missing_ok=True)
     elif IS_WIN:
-        subprocess.run(["schtasks", "/Delete", "/TN", APP_NAME, "/F"], capture_output=True)
+        subprocess.run(["schtasks", "/Delete", "/TN", APP_NAME, "/F"], capture_output=True, **NO_WINDOW)
+    _schedule_cache.clear()
+
+
+_schedule_cache: dict = {}
 
 
 def schedule_is_on() -> bool:
     if IS_MAC:
         return plist_path().exists()
     if IS_WIN:
-        return subprocess.run(["schtasks", "/Query", "/TN", APP_NAME], capture_output=True).returncode == 0
+        # The settings page asks every few seconds; ask Task Scheduler at most once a minute.
+        hit = _schedule_cache.get("on")
+        if hit and time.time() - hit[1] < 60:
+            return hit[0]
+        on = subprocess.run(["schtasks", "/Query", "/TN", APP_NAME], capture_output=True, **NO_WINDOW).returncode == 0
+        _schedule_cache["on"] = (on, time.time())
+        return on
     return False
 
 
@@ -427,7 +441,8 @@ def choose_folder_dialog() -> str | None:
                   "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
                   "$d.Description='Where should the StoryMap PDFs go?';"
                   "if($d.ShowDialog() -eq 'OK'){$d.SelectedPath}")
-            r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True, timeout=600)
+            r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True, timeout=600,
+                               **NO_WINDOW)
             return r.stdout.strip() or None
     except Exception:
         return None
