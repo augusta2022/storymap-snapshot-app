@@ -18,9 +18,20 @@ Setup takes about 10 minutes; see the **[setup guide](APP-GUIDE.md)**. The same 
 | `snapshot.py` | The capture engine: reads Canvas, opens each StoryMap, saves PDFs |
 | `APP-GUIDE.md` | Setup guide for users |
 | `download.html` | A download page you can host anywhere |
-| `.github/workflows/build-app.yml` | Builds the Mac and Windows apps and publishes them to the `app` release |
+| `.github/workflows/build-app.yml` | Builds the Mac and Windows apps, attests their provenance, and publishes them to the `app` release |
+| `tests/` | Checks for the link allow-list, Canvas token safety and redirect blocking |
 
-This repository holds code only, no course or student data. Each person's settings, Canvas token and PDFs stay on their own computer.
+This repository holds code only, no course or student data. Each person's settings and PDFs stay on their own computer. Their Canvas token is kept in the Mac Keychain or Windows Credential Manager, and their ArcGIS sign-in is stored encrypted.
+
+**Status:** a personal tool, not an officially approved Harvard or Canvas integration. Each user supplies their own Canvas token.
+
+## Checking a download
+
+The apps aren't signed with Apple or Microsoft developer certificates. Each release lists SHA-256 checksums, and each zip has a GitHub build-provenance attestation:
+
+```
+gh attestation verify StoryMap-Snapshot-Mac.zip -R augusta2022/storymap-snapshot-app
+```
 
 ## Building
 

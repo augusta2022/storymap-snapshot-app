@@ -28,7 +28,7 @@ Double-click the zip you downloaded to unzip it.
 
 The app opens a settings page in your web browser. Everything below happens on that page.
 
-> These warnings appear because the app isn't registered with Apple or Microsoft. It's an in-house tool, and it only talks to Canvas and ArcGIS.
+> **About these warnings.** Apple and Microsoft show them for any app that isn't signed with a paid developer certificate, and this one isn't. Clicking past them means you're trusting where you got it from. Only download it from the official download page or the project's GitHub release. If your IT team wants to check a download, the release page explains how to confirm it was built from the published code.
 
 ## 2. Connect to Canvas
 
@@ -36,7 +36,10 @@ The app opens a settings page in your web browser. Everything below happens on t
 2. Purpose: "StoryMap snapshots". Expires: a date after the end of term. Click **Generate Token** and copy it.
 3. Paste it into the app and click **Connect**.
 
-The token stays on your computer. It lets the app read your course's submissions, nothing else.
+**Know what a token is:** it can do anything *you* can do in Canvas, in every course you're in. The app only uses it to read your courses, assignments, sections and submissions. To limit the risk:
+
+- Set the expiry date to the end of term, and delete the token in Canvas when you no longer need it (Account → Settings → Approved Integrations).
+- The app keeps the token in your Mac's Keychain (Windows: Credential Manager), not in a plain file, and only ever sends it to the Canvas address shown in the app, over HTTPS.
 
 ## 3. Choose the assignments
 
@@ -58,7 +61,9 @@ The app makes a subfolder for each course and assignment. It names files **Jane-
 
 If students share their stories only with Harvard, rather than with everyone, the app needs to sign in as you to see them.
 
-Click **Sign in to ArcGIS**. A browser window opens; sign in with HarvardKey as usual. The window closes by itself when you're done.
+Click **Sign in to ArcGIS**. A browser window opens; sign in with HarvardKey as usual. The window closes by itself when you're done. The sign-in is saved encrypted on your computer.
+
+The app only ever opens **ArcGIS links**. If a student submits some other kind of link, the app doesn't open it. It lists the student as `not_arcgis` in the spreadsheet so you can check that one by hand.
 
 **The sign-in lasts about two weeks.** Do it again the day before each deadline.
 
@@ -84,7 +89,7 @@ Open `_manifest.csv` in each assignment folder (it opens in Excel). One row per 
 
 | Column | What it tells you |
 |---|---|
-| **status** | `captured`. Or `no_link`: the student hasn't submitted a link. Or `no_access`: the story is private or deleted; the app keeps trying hourly for a day, so the student can fix their sharing. |
+| **status** | `captured`. Or `no_link`: the student hasn't submitted a link. Or `no_access`: the story is private or deleted; the app keeps trying hourly for a day, so the student can fix their sharing. Or `not_arcgis`: the student submitted a non-ArcGIS link, which the app doesn't open; check it by hand. |
 | **edited_after_deadline** | **YES** means the student republished the story after the deadline. **no** means the PDF matches the story as it stood at the deadline. |
 | **changed_since_snapshot** | Filled in by **Check for changes** (below). **YES** means the live story differs from the saved PDF. |
 | **updated_file** | The PDF of the newer version, saved next to the deadline PDF |
@@ -126,6 +131,8 @@ Open the app again: double-click it as in step 1. You can then:
 - **Turn off** the hourly check
 
 ## If something goes wrong
+
+- **macOS asks whether StoryMap Snapshot may use "confidential information" stored in your keychain:** click **Always Allow**. This is the app reading your saved Canvas token. It can happen again after you install a new version, so open the app once after updating, rather than letting the first ask come at the deadline.
 
 - **The status shows "no access" for many students:** your ArcGIS sign-in has probably expired. Sign in again (step 5). The app then retries on its own.
 - **Some maps are blank in a PDF:** the student shared those maps only with themselves. 3D scenes can also come out blank.

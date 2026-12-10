@@ -60,19 +60,109 @@ LOG = HOME / "log.txt"
 LOCK = HOME / "running.lock"
 
 
+# --------------------------------------------------------------------------- secrets
+# The Canvas token lives in the Mac Keychain / Windows Credential Manager, not in a file.
+# The ArcGIS sign-in is too big for Credential Manager, so it's stored encrypted on disk,
+# with the encryption key in the Keychain / Credential Manager.
+
+def _service_name() -> str:
+    if not os.environ.get("SNAPSHOT_APP_HOME"):
+        return APP_NAME
+    import hashlib  # a stable name per test folder (hash() changes between runs)
+
+    return f"{APP_NAME} (test {hashlib.sha256(str(HOME).encode()).hexdigest()[:8]})"
+
+
+KEYRING_SERVICE = _service_name()
+SESSION_ENC = HOME / "arcgis_session.enc"
+_secret_cache: dict[str, str | None] = {}
+
+
+def secret_get(name: str) -> str | None:
+    if name in _secret_cache:
+        return _secret_cache[name]
+    try:
+        import keyring
+
+        v = keyring.get_password(KEYRING_SERVICE, name)
+    except Exception as e:
+        print(f"Couldn't read '{name}' from the system keychain: {e}", flush=True)
+        v = None
+    _secret_cache[name] = v
+    return v
+
+
+def secret_set(name: str, value: str | None):
+    import keyring
+
+    if value:
+        keyring.set_password(KEYRING_SERVICE, name, value)
+    else:
+        try:
+            keyring.delete_password(KEYRING_SERVICE, name)
+        except Exception:
+            pass
+    _secret_cache[name] = value or None
+
+
+def _fernet():
+    from cryptography.fernet import Fernet
+
+    key = secret_get("arcgis-key")
+    if not key:
+        key = Fernet.generate_key().decode()
+        secret_set("arcgis-key", key)
+    return Fernet(key.encode())
+
+
+def save_session(state: dict):
+    SESSION_ENC.write_bytes(_fernet().encrypt(json.dumps(state).encode()))
+    try:
+        os.chmod(SESSION_ENC, 0o600)
+    except OSError:
+        pass
+
+
+def load_session() -> dict | None:
+    if not SESSION_ENC.exists():
+        return None
+    try:
+        return json.loads(_fernet().decrypt(SESSION_ENC.read_bytes()))
+    except Exception as e:
+        print(f"Couldn't unlock the saved ArcGIS sign-in ({type(e).__name__}); sign in again.", flush=True)
+        return None
+
+
 def load_settings() -> dict:
-    if SETTINGS.exists():
-        return json.loads(SETTINGS.read_text())
-    return {"canvas_url": "https://canvas.harvard.edu", "token": "", "assignments": [],
-            "folder": "", "delay_minutes": 60, "filename": "{name}_{section}"}
+    s = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {
+        "canvas_url": "https://canvas.harvard.edu", "assignments": [],
+        "folder": "", "delay_minutes": 60, "filename": "{name}_{section}"}
+    if s.get("token"):  # older versions kept the token in the file: move it to the keychain
+        secret_set("canvas-token", s.pop("token"))
+        save_settings(s)
+    s["token"] = secret_get("canvas-token") or ""
+    return s
 
 
 def save_settings(s: dict):
+    s = dict(s)
+    token = s.pop("token", None)
+    if token and token != secret_get("canvas-token"):
+        secret_set("canvas-token", token)
     SETTINGS.write_text(json.dumps(s, indent=2))
     try:
-        os.chmod(SETTINGS, 0o600)  # holds the Canvas token
+        os.chmod(SETTINGS, 0o600)
     except OSError:
         pass
+
+
+def migrate_old_session():
+    old = HOME / "arcgis_session.json"
+    if old.exists():
+        try:
+            save_session(json.loads(old.read_text()))
+        finally:
+            old.unlink(missing_ok=True)
 
 
 def detect_browser_channel() -> str | None:
@@ -105,7 +195,8 @@ def point_core_at_app(s: dict):
     (HOME / "config.yml").write_text(yaml.safe_dump(cfg))
     snapshot.CONFIG_PATH = HOME / "config.yml"
     snapshot.STATE_PATH = HOME / "captured.json"
-    snapshot.SESSION_FILE = HOME / "arcgis_session.json"
+    snapshot.SESSION_FILE = HOME / "no-plain-session-file"
+    snapshot.SESSION_LOADER = load_session
     snapshot.OUTPUT = Path(os.path.expanduser(s["folder"])) if s.get("folder") else HOME / "PDFs"
     os.environ["CANVAS_TOKEN"] = s.get("token", "")
 
@@ -371,7 +462,7 @@ LAST_SEEN = [time.time()]
 
 
 def arcgis_status() -> str:
-    p = HOME / "arcgis_session.json"
+    p = SESSION_ENC
     if not p.exists():
         return "none"
     age_days = (time.time() - p.stat().st_mtime) / 86400
@@ -388,7 +479,7 @@ def page_state() -> dict:
         "settings": {**s, "token": "", "has_token": bool(s.get("token"))},
         "schedule_on": schedule_is_on(), "schedule_problem": schedule_problem(),
         "browser": detect_browser_channel(), "os": "mac" if IS_MAC else "windows" if IS_WIN else "other",
-        "arcgis": arcgis_status(), "arcgis_saved_at": dt.datetime.fromtimestamp((HOME / "arcgis_session.json").stat().st_mtime).strftime("%b %d") if (HOME / "arcgis_session.json").exists() else "",
+        "arcgis": arcgis_status(), "arcgis_saved_at": dt.datetime.fromtimestamp(SESSION_ENC.stat().st_mtime).strftime("%b %d") if SESSION_ENC.exists() else "",
         "login": LOGIN_STATUS, "job": JOB_STATUS, "log": last, "summary": manifest_summary(s),
         "suggestions": onedrive_suggestions(), "home": str(HOME),
     }
@@ -401,8 +492,7 @@ def start_login():
         try:
             state = asyncio.run(snapshot.interactive_login(channel=detect_browser_channel()))
             if state:
-                (HOME / "arcgis_session.json").write_text(json.dumps(state))
-                os.chmod(HOME / "arcgis_session.json", 0o600)
+                save_session(state)
                 LOGIN_STATUS.update(state="done", message="Signed in. Saved for about two weeks.")
             else:
                 LOGIN_STATUS.update(state="error", message="Sign-in wasn't finished. Try again.")
@@ -519,7 +609,7 @@ class Handler(BaseHTTPRequestHandler):
             code = e.response.status_code if e.response is not None else 0
             msg = "Canvas didn't accept the token. Check you copied all of it." if code == 401 else f"Canvas error {code}"
             return self._json({"error": msg}, 400)
-        except Exception as e:
+        except (Exception, SystemExit) as e:  # snapshot.py signals bad settings with SystemExit
             return self._json({"error": str(e)}, 400)
 
     def route(self, path: str, b: dict):
@@ -606,9 +696,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", action="store_true", help="capture now (what the hourly schedule runs)")
     a, _ = ap.parse_known_args()  # macOS may pass extra -psn_ arguments
+    migrate_old_session()
     if a.run:
         print(do_run())
     else:
+        # Read the secrets now, while someone is looking: after an update macOS may ask once
+        # whether this app may use them ("Always Allow"), and that must not happen at 1 am.
+        load_settings()
+        load_session()
         serve()
 
 

@@ -2,12 +2,16 @@ name: Build desktop app
 
 # Builds "StoryMap Snapshot" for Mac and Windows and attaches the zips to a
 # GitHub Release named "app", so colleagues can download it without GitHub know-how.
+# Each zip gets a signed build-provenance attestation and a published SHA-256, so
+# anyone can check it was built by this workflow from this repository's code.
 # Run it from Actions -> Build desktop app -> Run workflow whenever snapshot.py or app.py changes.
 on:
   workflow_dispatch:
 
 permissions:
   contents: write
+  id-token: write      # for the build-provenance attestation
+  attestations: write
 
 jobs:
   build:
@@ -26,7 +30,11 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt pyinstaller
       - name: Build
-        run: pyinstaller --noconfirm --windowed --name "StoryMap Snapshot" --collect-all playwright --collect-submodules PIL --add-data "APP-GUIDE.md:." app.py
+        run: >-
+          pyinstaller --noconfirm --windowed --name "StoryMap Snapshot"
+          --collect-all playwright --collect-submodules PIL
+          --collect-submodules keyring --copy-metadata keyring
+          --add-data "APP-GUIDE.md:." app.py
       - name: Zip (Mac)
         if: runner.os == 'macOS'
         run: cd dist && ditto -c -k --keepParent "StoryMap Snapshot.app" "../${{ matrix.zip }}"
@@ -34,6 +42,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -Path "dist/StoryMap Snapshot" -DestinationPath "${{ matrix.zip }}"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ matrix.zip }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.zip }}
@@ -51,6 +63,30 @@ jobs:
       - name: Publish to the "app" release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
         run: |
-          gh release view app >/dev/null 2>&1 || gh release create app --title "StoryMap Snapshot app" --notes "Download the zip for your computer. See APP-GUIDE.md for setup."
+          cd zips
+          {
+            echo "Download the zip for your computer. Setup guide: APP-GUIDE.md (also inside the app)."
+            echo
+            echo "Built from commit ${SHA} by the \"Build desktop app\" workflow."
+            echo
+            echo "### Checking a download (for IT staff)"
+            echo
+            echo "The app isn't signed with an Apple or Microsoft developer certificate, so macOS and Windows warn about it. To confirm a zip came from this repository's code, built by GitHub:"
+            echo
+            echo '```'
+            echo "gh attestation verify StoryMap-Snapshot-Mac.zip -R ${REPO}"
+            echo '```'
+            echo
+            echo "SHA-256:"
+            echo
+            echo '```'
+            sha256sum *.zip
+            echo '```'
+          } > ../notes.md
+          cd ..
+          gh release view app >/dev/null 2>&1 || gh release create app --title "StoryMap Snapshot app" --notes-file notes.md
+          gh release edit app --notes-file notes.md
           gh release upload app zips/*.zip --clobber

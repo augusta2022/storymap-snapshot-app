@@ -48,6 +48,45 @@ ANY_URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.I)
 BAD_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|#%~&{}\x00-\x1f]+')
 
 
+def is_arcgis(url: str) -> bool:
+    """Only ArcGIS pages are ever opened. Students can paste any link; others are reported, not visited."""
+    from urllib.parse import urlsplit
+
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    host = (u.hostname or "").lower()
+    return u.scheme == "https" and (host == "arcg.is" or host == "arcgis.com" or host.endswith(".arcgis.com"))
+
+
+async def guard_page(page):
+    """Stop the tab itself from going anywhere but ArcGIS, at every step of every redirect chain.
+
+    Playwright's page.route() only sees the first request of an HTTP redirect chain (the browser
+    follows 3xx responses on its own), so this uses Chrome's DevTools Fetch interception instead,
+    which pauses before *each* request, including every redirect hop. A request for the tab's
+    own page that isn't an ArcGIS address is failed before anything is sent. Content embedded
+    in a story (images, videos, iframes) still loads, inside the browser sandbox."""
+    cdp = await page.context.new_cdp_session(page)
+    main_frame = (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+
+    async def on_paused(ev):
+        try:
+            url = ev["request"]["url"]
+            if ev.get("frameId") == main_frame and not is_arcgis(url):
+                if ev.get("redirectedRequestId") or ev.get("networkId"):
+                    log(f"  blocked the page from going to {url.split('?')[0]}")
+                await cdp.send("Fetch.failRequest", {"requestId": ev["requestId"], "errorReason": "BlockedByClient"})
+            else:
+                await cdp.send("Fetch.continueRequest", {"requestId": ev["requestId"]})
+        except Exception:
+            pass  # the page or request went away
+
+    cdp.on("Fetch.requestPaused", lambda ev: asyncio.ensure_future(on_paused(ev)))
+    await cdp.send("Fetch.enable", {"patterns": [{"resourceType": "Document", "requestStage": "Request"}]})
+
+
 def log(*a):
     print(*a, flush=True)
 
@@ -83,25 +122,40 @@ def save_state(state: dict):
 
 class Canvas:
     def __init__(self, base_url: str, token: str):
-        self.base = base_url.rstrip("/") + "/api/v1"
+        from urllib.parse import urlsplit
+
+        u = urlsplit(base_url.strip())
+        local = u.hostname in ("localhost", "127.0.0.1")  # only for testing against a fake Canvas
+        if u.scheme != "https" and not (local and u.scheme == "http"):
+            raise SystemExit(f"The Canvas address must start with https:// (got '{base_url}').")
+        if not u.hostname:
+            raise SystemExit(f"'{base_url}' isn't a valid Canvas address.")
+        self.origin = f"{u.scheme}://{u.netloc}".lower()
+        self.base = self.origin + "/api/v1"
         self.s = requests.Session()
         self.s.headers["Authorization"] = f"Bearer {token}"
+
+    def _get(self, url: str, params=None):
+        if not url.lower().startswith(self.origin + "/"):
+            raise SystemExit(f"Refusing to send the Canvas token to {url.split('?')[0]}: it isn't {self.origin}.")
+        r = self.s.get(url, params=params, timeout=60, allow_redirects=False)
+        if r.is_redirect:
+            raise SystemExit(f"Canvas redirected to {r.headers.get('Location', '?').split('?')[0]}; stopped so the token isn't sent elsewhere.")
+        r.raise_for_status()
+        return r
 
     def get_all(self, path: str, params: dict | None = None) -> list:
         url, out = self.base + path, []
         params = dict(params or {}, per_page=100)
         while url:
-            r = self.s.get(url, params=params, timeout=60)
-            r.raise_for_status()
+            r = self._get(url, params)
             data = r.json()
             out.extend(data if isinstance(data, list) else [data])
             url, params = r.links.get("next", {}).get("url"), None
         return out
 
     def get(self, path: str) -> dict:
-        r = self.s.get(self.base + path, timeout=60)
-        r.raise_for_status()
-        return r.json()
+        return self._get(self.base + path).json()
 
 
 def section_label(section_names: list[str], cfg: dict) -> str:
@@ -200,7 +254,12 @@ def gather_students(cfg: dict, canvas: Canvas, course, assignment_id) -> tuple[d
 # --------------------------------------------------------------------------- ArcGIS session
 
 
+SESSION_LOADER = None  # the desktop app sets this to read its encrypted copy
+
+
 def session_state_from_env_or_file() -> dict | None:
+    if SESSION_LOADER:
+        return SESSION_LOADER()
     blob = os.environ.get("ARCGIS_SESSION", "").strip()
     if blob:
         try:
@@ -258,13 +317,26 @@ async def dismiss_signin_popups(page) -> int:
 
 async def capture(context, url: str, pdf_path: Path, stamp: str, cfg: dict) -> dict:
     """Render one link to PDF. Returns {status, story_modified, final_url, note}."""
-    page = await context.new_page()
     result = {"status": "error", "story_modified": "", "final_url": "", "note": ""}
+    if not is_arcgis(url):
+        result.update(status="not_arcgis", note="Not an ArcGIS link, so it wasn't opened. Check it by hand.")
+        return result
+    page = await context.new_page()
+    await guard_page(page)
     try:
         # Resolve short links (arcg.is) and redirects first.
-        await page.goto(url, wait_until="load", timeout=90000)
+        try:
+            await page.goto(url, wait_until="load", timeout=90000)
+        except Exception as e:
+            if "ERR_BLOCKED_BY_CLIENT" in str(e):
+                result.update(status="not_arcgis", note="The link redirects away from ArcGIS, so it wasn't opened.")
+                return result
+            raise
         await page.wait_for_timeout(2500)
         final = page.url
+        if not is_arcgis(final):
+            result.update(status="not_arcgis", final_url=final, note="The link ended up outside ArcGIS, so it wasn't captured.")
+            return result
         print_url = story_print_url(final)
         resp = None
         if print_url:
@@ -357,9 +429,22 @@ def html_escape(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+async def launch_sandboxed(p, headless: bool, channel: str | None):
+    """Chrome's own sandbox on (Playwright turns it off by default)."""
+    try:
+        return await p.chromium.launch(headless=headless, channel=channel, chromium_sandbox=True)
+    except Exception as e:
+        # GitHub's Linux runners block the sandbox's namespaces. Only there, run without it;
+        # pages opened are limited to ArcGIS (see is_arcgis), so the exposure is small.
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            log(f"::warning::Chrome sandbox unavailable on this runner ({type(e).__name__}); continuing without it.")
+            return await p.chromium.launch(headless=headless, channel=channel, chromium_sandbox=False)
+        raise
+
+
 async def new_browser(p, cfg):
     channel = os.environ.get("BROWSER_CHANNEL") or cfg.get("snapshot", {}).get("browser_channel") or None
-    browser = await p.chromium.launch(headless=True, channel=channel)
+    browser = await launch_sandboxed(p, headless=True, channel=channel)
     state = session_state_from_env_or_file()
     context = await browser.new_context(
         viewport={"width": 1280, "height": 900}, storage_state=state, locale="en-US", timezone_id="UTC"
@@ -490,7 +575,7 @@ def plan_jobs(cfg: dict, args) -> tuple[list, dict, dict]:
         a_state = state.setdefault(aid, {})
         used_names = {v.get("file") for v in a_state.values()}
         log(f"\n== {assignment['name']} (id {aid}): {len(students)} students")
-        skipped = {"waiting": 0, "old": 0, "nodue": 0, "nolink": 0, "done": 0}
+        skipped = {"waiting": 0, "old": 0, "nodue": 0, "nolink": 0, "notarcgis": 0, "done": 0}
         for st in students:
             prev = a_state.get(st["user_id"], {})
             due = st["due"]
@@ -509,6 +594,12 @@ def plan_jobs(cfg: dict, args) -> tuple[list, dict, dict]:
                 if prev.get("status") != "captured":
                     a_state[st["user_id"]] = {**prev, "status": "no_link"}
                 continue
+            if not is_arcgis(st["url"]):
+                skipped["notarcgis"] += 1
+                if prev.get("status") != "captured":
+                    a_state[st["user_id"]] = {**prev, "status": "not_arcgis", "url": st["url"],
+                                              "note": "Not an ArcGIS link, so it wasn't opened. Check it by hand."}
+                continue
             already = prev.get("status") == "captured"
             if already and prev.get("url") == st["url"]:
                 skipped["done"] += 1
@@ -525,7 +616,8 @@ def plan_jobs(cfg: dict, args) -> tuple[list, dict, dict]:
             used_names.add(f"{name}.pdf")
             jobs.append((aid, assignment, st, f"{name}.pdf"))
         why = {"waiting": "deadline (+ delay) not reached yet", "old": f"deadline more than {window.days} days ago, so skipped",
-               "nodue": "no due date in Canvas", "nolink": "no link submitted", "done": "already saved"}
+               "nodue": "no due date in Canvas", "nolink": "no link submitted",
+               "notarcgis": "submitted a non-ArcGIS link (not opened; check by hand)", "done": "already saved"}
         notes = [f"{n} {why[k]}" for k, n in skipped.items() if n]
         if notes:
             log("  " + "; ".join(notes))
@@ -659,10 +751,20 @@ def write_manifest(assignment, students, a_state, delay, t_now):
 
 async def read_modified(context, url: str) -> tuple[str, str | None]:
     """Open a story just far enough to read when it was last published. Returns (status, iso time)."""
+    if not is_arcgis(url):
+        return "not_arcgis", None
     page = await context.new_page()
+    await guard_page(page)
     try:
-        resp = await page.goto(url, wait_until="domcontentloaded", timeout=90000)
+        try:
+            resp = await page.goto(url, wait_until="domcontentloaded", timeout=90000)
+        except Exception as e:
+            if "ERR_BLOCKED_BY_CLIENT" in str(e):
+                return "not_arcgis", None
+            raise
         await page.wait_for_timeout(1500)
+        if not is_arcgis(page.url):
+            return "not_arcgis", None
         if "signin" in page.url or "oauth2/authorize" in page.url or (resp and resp.status in (401, 403, 404)):
             return "no_access", None
         modified = await page.evaluate(
@@ -779,7 +881,7 @@ async def interactive_login(portal: str | None = None, channel: str | None = Non
     from playwright.async_api import async_playwright
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=False, channel=channel or os.environ.get("BROWSER_CHANNEL") or None)
+        browser = await launch_sandboxed(p, headless=False, channel=channel or os.environ.get("BROWSER_CHANNEL") or None)
         context = await browser.new_context(viewport={"width": 1200, "height": 850})
         page = await context.new_page()
         await page.goto(portal or "https://www.arcgis.com/home/signin.html")

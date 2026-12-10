@@ -91,12 +91,13 @@ footer{color:var(--muted);font-size:14px;text-align:center;margin-top:28px}
     <div>
       <h2>Privacy</h2>
       <ul>
-        <li>Your Canvas token and settings stay on your computer.</li>
-        <li>The app only reads Canvas and ArcGIS, and saves PDFs to the folder you choose.</li>
+        <li>Your settings stay on your computer. The Canvas token is kept in your Mac Keychain or Windows Credential Manager, and the ArcGIS sign-in is stored encrypted.</li>
+        <li>A Canvas token can do anything you can do in Canvas. The app only uses it to read courses, assignments and submissions. Give it an end-of-term expiry date.</li>
+        <li>The app only opens ArcGIS links. Other links students submit are listed for you to check by hand.</li>
       </ul>
     </div>
   </div>
-  <p class="meta" style="margin-top:14px">The security warnings appear because the app isn't registered with Apple or Microsoft. It's an in-house teaching tool.</p>
+  <p class="meta" style="margin-top:14px">Apple and Microsoft show a security warning because the app isn't signed with a paid developer certificate. Only download it from this page or the project's GitHub release. IT staff can <a id="verify" href="#">confirm a download was built from the published code</a>.</p>
 </section>
 
 <footer><a id="guide" href="#">Read the full setup guide</a> · <a id="all" href="#">All downloads</a></footer>
@@ -121,6 +122,7 @@ p.href = files[mine].url; p.textContent = files[mine].label;
 s.href = files[other].url; s.innerHTML = files[other].label.replace("Download for", "Or download for");
 document.getElementById("guide").href = `${base}/blob/main/APP-GUIDE.md`;
 document.getElementById("all").href = `${base}/releases/tag/app`;
+document.getElementById("verify").href = `${base}/releases/tag/app`;
 
 function show(which) {
   for (const k of ["mac", "win"]) {
