@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -748,6 +749,8 @@ TOKEN = secrets.token_urlsafe(16)  # stops other websites from talking to this l
 LOGIN_STATUS = {"state": "idle", "message": ""}
 JOB_STATUS = {"state": "idle", "message": ""}
 LAST_SEEN = [time.time()]
+BYE_AT = [0.0]  # when the settings tab said it was closing
+UI_FILE = HOME / "ui.json"  # where a running settings page can be found, so a second launch reuses it
 
 
 def arcgis_status() -> str:
@@ -892,6 +895,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"Not found", "text/plain")
 
     def do_POST(self):
+        if self.path == f"/api/bye?k={TOKEN}":  # the tab is closing (sent with navigator.sendBeacon)
+            BYE_AT[0] = time.time()
+            return self._send(204, b"", "text/plain")
         LAST_SEEN[0] = time.time()
         if self.headers.get("X-Key") != TOKEN:
             return self._send(403, b"forbidden", "text/plain")
@@ -981,24 +987,62 @@ class Handler(BaseHTTPRequestHandler):
             open_path(LOG if LOG.exists() else HOME)
             return {"ok": True}
         if path == "/api/quit":
-            threading.Thread(target=lambda: (time.sleep(0.5), os._exit(0)), daemon=True).start()
+            threading.Thread(target=lambda: (time.sleep(0.5), quit_app()), daemon=True).start()
             return {"ok": True}
         raise ValueError("unknown action")
 
 
+def quit_app():
+    try:
+        if json.loads(UI_FILE.read_text()).get("pid") == os.getpid():
+            UI_FILE.unlink()
+    except (OSError, ValueError):
+        pass
+    os._exit(0)
+
+
+def existing_page() -> str | None:
+    """If this app's settings page is already running, its address."""
+    try:
+        info = json.loads(UI_FILE.read_text())
+        url = f"http://127.0.0.1:{int(info['port'])}/?k={info['token']}"
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(info['port'])}/api/state?k={info['token']}", timeout=3) as r:
+            return url if r.status == 200 else None
+    except Exception:
+        return None
+
+
 def serve():
+    running = existing_page()
+    if running:  # opened again while it's running (e.g. its tab was closed): show that page
+        if not os.environ.get("SNAPSHOT_NO_BROWSER"):
+            webbrowser.open(running)
+        print(f"{APP_NAME} is already running: {running}", flush=True)
+        return
     httpd = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("SNAPSHOT_APP_PORT", 0))), Handler)
-    url = f"http://127.0.0.1:{httpd.server_address[1]}/?k={TOKEN}"
+    port = httpd.server_address[1]
+    url = f"http://127.0.0.1:{port}/?k={TOKEN}"
+    UI_FILE.write_text(json.dumps({"port": port, "token": TOKEN, "pid": os.getpid()}))
+    try:
+        os.chmod(UI_FILE, 0o600)
+    except OSError:
+        pass
     print(f"{APP_NAME} settings: {url}", flush=True)
     if not os.environ.get("SNAPSHOT_NO_BROWSER"):
         webbrowser.open(url)
 
-    def idle_watch():  # quit when the settings page has been closed for a while
+    def idle_watch():
+        # Quit soon after the settings tab is closed, so opening the app again starts it fresh
+        # (on a Mac, opening an app that's still running only brings it to the front).
+        # A reload sends "bye" and then asks again at once, so it doesn't count. A save in progress
+        # is finished first. Hidden tabs may ask only once a minute, hence the 3-minute fallback.
         while True:
-            time.sleep(30)
+            time.sleep(2)
             busy = LOGIN_STATUS["state"] == "running" or JOB_STATUS["state"] == "running"
-            if not busy and time.time() - LAST_SEEN[0] > 15 * 60:
-                os._exit(0)
+            now = time.time()
+            closed = BYE_AT[0] and now - BYE_AT[0] > 8 and LAST_SEEN[0] < BYE_AT[0]
+            if not busy and (closed or now - LAST_SEEN[0] > 3 * 60):
+                quit_app()
 
     threading.Thread(target=idle_watch, daemon=True).start()
     httpd.serve_forever()
@@ -1196,7 +1240,11 @@ $("unsaved").onclick=async()=>{lastJob="unsaved";try{if(!$("folder").value.trim(
 $("changes").onclick=async()=>{lastJob="changes";try{await saveAll();await post("/api/run-now",{changes:true})}catch(e){say($("changemsg"),e.message,"bad")}refresh()};
 $("openfolder").onclick=()=>post("/api/open-folder");
 $("quit").onclick=async()=>{await post("/api/quit");document.body.innerHTML='<main><h1>Closed</h1><p class="lead">'+(S&&S.auto_on?"Automatic saving stays on: the computer saves each assignment after its deadline. Open the app again to change settings.":"Automatic saving is off. Open the app and click Save unsaved now to save PDFs.")+'</p></main>'};
-refresh(true);setInterval(()=>refresh(false),4000);
+function closedBanner(){if($("closed")||!$("log"))return;const d=document.createElement("div");d.id="closed";
+  d.style.cssText="position:sticky;top:0;z-index:9;background:#fff3cd;border:1px solid #e0c36a;border-radius:8px;padding:12px 14px;margin-bottom:14px";
+  d.textContent="StoryMap Snapshot has closed. To use it again, open the app again (this tab can be closed).";document.querySelector("main").prepend(d)}
+refresh(true).catch(closedBanner);setInterval(()=>refresh(false).then(()=>{const c=$("closed");if(c)c.remove()}).catch(closedBanner),4000);
+addEventListener("pagehide",()=>{try{navigator.sendBeacon("/api/bye?k="+K)}catch(e){}});
 </script></body></html>"""
 
 
