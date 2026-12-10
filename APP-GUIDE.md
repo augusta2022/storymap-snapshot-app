@@ -4,6 +4,8 @@ Students submit ArcGIS StoryMap links in Canvas, then can keep editing them afte
 
 It takes about 10 minutes to set up. No technical knowledge is needed.
 
+**Student information stays with you.** Names, sections, links and the PDFs go only from Canvas and ArcGIS to your computer and the folder you choose. Nothing is sent to the app's developer, to GitHub, to an AI service or anywhere else, and the app has no analytics or tracking. GitHub only hosts the public code and the downloads.
+
 **Before you start, you need:**
 - A Mac (2020 or newer, Apple chip) or a Windows PC
 - Google Chrome or Microsoft Edge (every Windows PC already has Edge)
