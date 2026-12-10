@@ -33,6 +33,25 @@ for want in (want_at, "<StartWhenAvailable>true</StartWhenAvailable>",
              "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
              "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>", "--auto"):
     assert want in r.stdout, f"missing {want}"
+assert r.stdout.count("<TimeTrigger>") == 3, "expected the save plus two retries"
 app.timers_remove()
 assert not app.timers_present(), "task not removed"
-print("OK: deadline timer installs, has the right settings, and is removed.")
+
+# the lock check (Windows API via ctypes): this process is alive, a made-up one isn't
+app.LOCK.write_text(str(os.getpid()))
+assert app.lock_active(), "live lock not seen"
+app.LOCK.write_text("4194300")
+assert not app.lock_active(), "dead lock seen as live"
+app.LOCK.unlink()
+
+# what the settings page shows every few seconds: no Task Scheduler call, Windows date format works
+calls = []
+real_run = subprocess.run
+subprocess.run = lambda *a, **k: (calls.append(a), real_run(*a, **k))[1]
+app.save_settings(s)
+st = app.page_state()
+subprocess.run = real_run
+assert not calls, f"page refresh ran a program: {calls}"
+assert st["upcoming"] and st["upcoming"][0]["at"], st["upcoming"]
+print("upcoming:", st["upcoming"])
+print("OK: deadline timer installs, has the right settings, and is removed; lock and page checks pass.")
