@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Download StoryMap Snapshot</title>
+<style>
+:root{--ink:#1d2433;--muted:#5d6678;--line:#dfe3ea;--bg:#f6f7f9;--card:#fff;--accent:#1f5fbf;--accent-ink:#fff;--warn-bg:#fff7e8;--warn-line:#f0d9a8}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+main{max-width:720px;margin:0 auto;padding:48px 20px 80px}
+h1{font-size:30px;line-height:1.2;margin:0 0 8px}
+.lead{font-size:18px;color:var(--muted);margin:0 0 28px}
+h2{font-size:18px;margin:0 0 10px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px 26px;margin:0 0 18px}
+ul,ol{margin:0;padding-left:22px}li{margin:4px 0}
+.dl{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:6px 0 10px}
+.btn{display:inline-flex;align-items:center;gap:10px;padding:13px 20px;border-radius:9px;font-weight:600;text-decoration:none;border:1px solid var(--accent)}
+.btn.primary{background:var(--accent);color:var(--accent-ink)}
+.btn.secondary{background:#fff;color:var(--accent)}
+.btn small{font-weight:400;opacity:.85}
+.meta{color:var(--muted);font-size:14px;margin:0}
+.meta+.meta{margin-top:8px}
+.tabs{display:flex;gap:6px;margin:0 0 14px;border-bottom:1px solid var(--line)}
+.tabs button{font:inherit;background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;cursor:pointer;color:var(--muted)}
+.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--ink);font-weight:600}
+.note{background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:9px;padding:12px 14px;margin-top:14px;font-size:15px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media (max-width:620px){.cols{grid-template-columns:1fr}}
+a{color:var(--accent)}
+footer{color:var(--muted);font-size:14px;text-align:center;margin-top:28px}
+</style>
+</head>
+<body>
+<main>
+<h1>StoryMap Snapshot</h1>
+<p class="lead">Keeps the version of each student's ArcGIS StoryMap that existed at the deadline, even if they edit it afterwards.</p>
+
+<section>
+  <h2>What it does</h2>
+  <ul>
+    <li>Shortly after each student's Canvas deadline, it saves their StoryMap as a PDF named like <b>Jane-Doe_103.pdf</b>, into a folder you choose, such as your course's SharePoint folder.</li>
+    <li>It flags anyone who republished their story after the deadline.</li>
+    <li>Before grading, <b>Check for changes</b> saves any newer versions as extra PDFs, so graders know whose deadline PDF to use.</li>
+  </ul>
+</section>
+
+<section aria-labelledby="dlh">
+  <h2 id="dlh">Download</h2>
+  <div class="dl">
+    <a id="primary" class="btn primary" href="#">Download</a>
+    <a id="secondary" class="btn secondary" href="#">Download</a>
+  </div>
+  <p class="meta">About 80 MB. You need Google Chrome or Microsoft Edge, and instructor or TF access to your course in Canvas.</p>
+  <p class="meta">The Mac version is for Macs with an Apple chip (2020 or newer). To check, open the Apple menu → <b>About This Mac</b>; it should say <b>Chip: Apple M…</b></p>
+</section>
+
+<section aria-labelledby="insth">
+  <h2 id="insth">Install</h2>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-mac" aria-selected="true" aria-controls="p-mac">Mac</button>
+    <button role="tab" id="tab-win" aria-selected="false" aria-controls="p-win">Windows</button>
+  </div>
+  <div id="p-mac" role="tabpanel" aria-labelledby="tab-mac">
+    <ol>
+      <li>Double-click the downloaded zip to unzip it.</li>
+      <li>Drag <b>StoryMap Snapshot</b> into your <b>Applications</b> folder. The hourly check can't run from Downloads.</li>
+      <li>Double-click it. The first time, macOS says it can't check the app. Click <b>Done</b>, then open <b>System Settings → Privacy &amp; Security</b>, scroll down, click <b>Open Anyway</b> next to StoryMap Snapshot, and confirm.</li>
+    </ol>
+    <div class="note">If macOS asks to let StoryMap Snapshot <b>"update or delete other applications"</b>, click <b>Don't Allow</b>. The app doesn't need it. Also leave it switched off under <b>Privacy &amp; Security → App Management</b>.</div>
+  </div>
+  <div id="p-win" role="tabpanel" aria-labelledby="tab-win" hidden>
+    <ol>
+      <li>Right-click the downloaded zip and choose <b>Extract All…</b></li>
+      <li>Move the <b>StoryMap Snapshot</b> folder into <b>Documents</b>. The hourly check can't run from Downloads.</li>
+      <li>Open the folder and double-click <b>StoryMap Snapshot.exe</b>. If a blue "Windows protected your PC" box appears, click <b>More info → Run anyway</b>.</li>
+    </ol>
+  </div>
+  <p style="margin:14px 0 0">The app opens a settings page in your web browser. It walks you through five steps: connect Canvas, choose assignments, choose a folder, sign in to ArcGIS, and turn it on. Click <b>Setup guide</b> at the top of that page for full instructions.</p>
+</section>
+
+<section>
+  <div class="cols">
+    <div>
+      <h2>Good to know</h2>
+      <ul>
+        <li>Your computer must be on and awake around each deadline. If it was asleep, the app catches up when it wakes.</li>
+        <li>The ArcGIS sign-in lasts about two weeks. Sign in again the day before a deadline.</li>
+      </ul>
+    </div>
+    <div>
+      <h2>Privacy</h2>
+      <ul>
+        <li>Your Canvas token and settings stay on your computer.</li>
+        <li>The app only reads Canvas and ArcGIS, and saves PDFs to the folder you choose.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="meta" style="margin-top:14px">The security warnings appear because the app isn't registered with Apple or Microsoft. It's an in-house teaching tool.</p>
+</section>
+
+<footer><a id="guide" href="#">Read the full setup guide</a> · <a id="all" href="#">All downloads</a></footer>
+</main>
+
+<script>
+// The GitHub repository that publishes the app ("owner/name").
+// The "Build desktop app" workflow uploads the zips to its release called "app".
+const REPO = "augusta2022/storymap-snapshot-app";
+
+const base = `https://github.com/${REPO}`;
+const files = {
+  mac: { url: `${base}/releases/download/app/StoryMap-Snapshot-Mac.zip`, label: "Download for Mac" },
+  win: { url: `${base}/releases/download/app/StoryMap-Snapshot-Windows.zip`, label: "Download for Windows" },
+};
+const ua = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent;
+const isWin = /win/i.test(ua);
+const mine = isWin ? "win" : "mac", other = isWin ? "mac" : "win";
+
+const p = document.getElementById("primary"), s = document.getElementById("secondary");
+p.href = files[mine].url; p.textContent = files[mine].label;
+s.href = files[other].url; s.innerHTML = files[other].label.replace("Download for", "Or download for");
+document.getElementById("guide").href = `${base}/blob/main/APP-GUIDE.md`;
+document.getElementById("all").href = `${base}/releases/tag/app`;
+
+function show(which) {
+  for (const k of ["mac", "win"]) {
+    document.getElementById("tab-" + k).setAttribute("aria-selected", k === which);
+    document.getElementById("p-" + k).hidden = k !== which;
+  }
+}
+document.getElementById("tab-mac").onclick = () => show("mac");
+document.getElementById("tab-win").onclick = () => show("win");
+show(mine);
+</script>
+</body>
+</html>

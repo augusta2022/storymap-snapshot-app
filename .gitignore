@@ -1,0 +1,10 @@
+output/
+arcgis_session*
+.env
+__pycache__/
+.venv/
+build/
+dist/
+*.spec
+config.yml
+state/

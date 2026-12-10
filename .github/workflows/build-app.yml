@@ -1,0 +1,56 @@
+name: Build desktop app
+
+# Builds "StoryMap Snapshot" for Mac and Windows and attaches the zips to a
+# GitHub Release named "app", so colleagues can download it without GitHub know-how.
+# Run it from Actions -> Build desktop app -> Run workflow whenever snapshot.py or app.py changes.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest      # Apple Silicon Macs (M1 and later)
+            zip: StoryMap-Snapshot-Mac.zip
+          - os: windows-latest
+            zip: StoryMap-Snapshot-Windows.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Build
+        run: pyinstaller --noconfirm --windowed --name "StoryMap Snapshot" --collect-all playwright --collect-submodules PIL --add-data "APP-GUIDE.md:." app.py
+      - name: Zip (Mac)
+        if: runner.os == 'macOS'
+        run: cd dist && ditto -c -k --keepParent "StoryMap Snapshot.app" "../${{ matrix.zip }}"
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "dist/StoryMap Snapshot" -DestinationPath "${{ matrix.zip }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.zip }}
+          path: ${{ matrix.zip }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: zips
+          merge-multiple: true
+      - name: Publish to the "app" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view app >/dev/null 2>&1 || gh release create app --title "StoryMap Snapshot app" --notes "Download the zip for your computer. See APP-GUIDE.md for setup."
+          gh release upload app zips/*.zip --clobber
