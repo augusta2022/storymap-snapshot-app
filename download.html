@@ -51,7 +51,7 @@ footer{color:var(--muted);font-size:14px;text-align:center;margin-top:28px}
 
 <section aria-labelledby="dlh">
   <h2 id="dlh">Download</h2>
-  <p class="meta" style="margin-bottom:12px">Version of December 10, 2026 · built by GitHub from commit <a id="commit" href="#"><code>a78984e</code></a></p>
+  <p class="meta" style="margin-bottom:12px">Version of December 11, 2026 · built by GitHub from commit <a id="commit" href="#"><code>fbff842</code></a></p>
   <div class="dl">
     <a id="primary" class="btn primary" href="#">Download</a>
     <a id="secondary" class="btn secondary" href="#">Download</a>
@@ -59,8 +59,8 @@ footer{color:var(--muted);font-size:14px;text-align:center;margin-top:28px}
   <p class="meta">About 70 MB. You need Google Chrome or Microsoft Edge, and instructor or TF access to your course in Canvas.</p>
   <p class="meta">The Mac version is for Macs with an Apple chip (2020 or newer). To check, open the Apple menu → <b>About This Mac</b>; it should say <b>Chip: Apple M…</b></p>
   <details class="sums"><summary>Checksums (SHA-256), for checking a download</summary>
-    <code>9be97ca0494c661f2c943ddc5b4f3c837c1a197bede55194f26943bb98260fdd&nbsp; StoryMap-Snapshot-Mac.zip</code>
-    <code>5e4e83abd8ad41e87158c2535bf63edb13112e07bd3cd6e311cbc70bf8022baa&nbsp; StoryMap-Snapshot-Windows.zip</code>
+    <code>b799af6e860434ef2a126c63d535d8b448616339e0763f60e20b8a09ecca8993&nbsp; StoryMap-Snapshot-Mac.zip</code>
+    <code>58870ba040fa9a58dbcd8db0abcf8d99742d2f263c4b7fcbcf598b316f6f96b6&nbsp; StoryMap-Snapshot-Windows.zip</code>
     <p style="margin:8px 0 0">On a Mac, in Terminal: <code class="inline">shasum -a 256 StoryMap-Snapshot-Mac.zip</code><br>On Windows, in PowerShell: <code class="inline">Get-FileHash StoryMap-Snapshot-Windows.zip</code><br>The result should match the line above (Windows shows it in capital letters; that's fine).</p>
   </details>
 </section>
@@ -134,7 +134,7 @@ s.href = files[other].url; s.innerHTML = files[other].label.replace("Download fo
 document.getElementById("guide").href = `${base}/blob/main/APP-GUIDE.md`;
 document.getElementById("all").href = `${base}/releases/tag/app`;
 document.getElementById("verify").href = `${base}/releases/tag/app`;
-document.getElementById("commit").href = `${base}/commit/a78984e48c9518d9e7f93c740e5b1f0f93f1c834`;
+document.getElementById("commit").href = `${base}/commit/fbff842e5585c59d220077a8fe2590d472edb42d`;
 
 function show(which) {
   for (const k of ["mac", "win"]) {
