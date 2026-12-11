@@ -54,4 +54,38 @@ subprocess.run = real_run
 assert not calls, f"page refresh ran a program: {calls}"
 assert st["upcoming"] and st["upcoming"][0]["at"], st["upcoming"]
 print("upcoming:", st["upcoming"])
-print("OK: deadline timer installs, has the right settings, and is removed; lock and page checks pass.")
+
+# the folder picker ("Choose..."): it must open in front of other windows, not behind the browser
+import ctypes, threading, time  # noqa: E401,E402
+from ctypes import wintypes  # noqa: E402
+u32 = ctypes.windll.user32
+found = []
+def find_dialog():
+    def cb(hwnd, _):
+        n = u32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(n + 1)
+        u32.GetWindowTextW(hwnd, buf, n + 1)
+        cls = ctypes.create_unicode_buffer(64)
+        u32.GetClassNameW(hwnd, cls, 64)
+        if cls.value == "#32770" and u32.IsWindowVisible(hwnd):  # a standard dialog box
+            found.append((hwnd, buf.value))
+        return True
+    u32.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(cb), 0)
+result = []
+th = threading.Thread(target=lambda: result.append(app.choose_folder_dialog()))
+th.start()
+for _ in range(60):
+    time.sleep(0.5)
+    found.clear(); find_dialog()
+    if found:
+        break
+assert found, "folder picker window never appeared"
+hwnd, title = found[0]
+exstyle = u32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE
+print("folder picker:", repr(title), "topmost:", bool(exstyle & 0x8))
+assert exstyle & 0x8, "folder picker is not kept in front (it would open behind the browser)"
+assert app.choose_folder_dialog() is None, "a second picker opened while one was open"
+u32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE, i.e. Cancel
+th.join(30)
+assert not th.is_alive() and result == [None], result
+print("OK: deadline timer installs, has the right settings, and is removed; lock, page and folder picker checks pass.")

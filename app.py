@@ -705,20 +705,39 @@ def onedrive_suggestions() -> list[str]:
     return out[:30]
 
 
+# Windows keeps a program that isn't in front from putting a window in front, so without an owner
+# window that stays on top, the folder picker opens behind the browser and seems to do nothing.
+# The output is sent as UTF-8 so folder names with accents survive.
+WIN_FOLDER_PS = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+                 "Add-Type -AssemblyName System.Windows.Forms;"
+                 "$o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
+                 "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
+                 "$d.Description='Where should the StoryMap PDFs go?';"
+                 "$d.ShowNewFolderButton=$true;"
+                 "if($d.ShowDialog($o) -eq 'OK'){[Console]::Out.Write($d.SelectedPath)};"
+                 "$o.Dispose()")
+PICKER_LOCK = threading.Lock()
+
+
 def choose_folder_dialog() -> str | None:
+    if not PICKER_LOCK.acquire(blocking=False):
+        return None  # one is already open
+    try:
+        return _choose_folder_dialog()
+    finally:
+        PICKER_LOCK.release()
+
+
+def _choose_folder_dialog() -> str | None:
     try:
         if IS_MAC:
             r = subprocess.run(["osascript", "-e", 'POSIX path of (choose folder with prompt "Where should the StoryMap PDFs go?")'],
                                capture_output=True, text=True, timeout=600)
             return r.stdout.strip() or None
         if IS_WIN:
-            ps = ("Add-Type -AssemblyName System.Windows.Forms;"
-                  "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
-                  "$d.Description='Where should the StoryMap PDFs go?';"
-                  "if($d.ShowDialog() -eq 'OK'){$d.SelectedPath}")
-            r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True, timeout=600,
-                               **NO_WINDOW)
-            return r.stdout.strip() or None
+            r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", WIN_FOLDER_PS], capture_output=True,
+                               timeout=600, **NO_WINDOW)
+            return r.stdout.decode("utf-8", "replace").strip() or None
     except Exception:
         return None
     return None
@@ -929,6 +948,8 @@ class Handler(BaseHTTPRequestHandler):
             for k in ("folder", "filename"):
                 if k in b:
                     s[k] = b[k]
+            if "folder" in b:  # Windows' "Copy as path" adds quotes
+                s["folder"] = str(b["folder"] or "").strip().strip('"').strip()
             if "delay_minutes" in b:
                 s["delay_minutes"] = max(0, int(b["delay_minutes"]))
             if "assignments" in b:
@@ -992,12 +1013,16 @@ class Handler(BaseHTTPRequestHandler):
         raise ValueError("unknown action")
 
 
-def quit_app():
+def forget_ui_file():
     try:
         if json.loads(UI_FILE.read_text()).get("pid") == os.getpid():
             UI_FILE.unlink()
     except (OSError, ValueError):
         pass
+
+
+def quit_app():
+    forget_ui_file()
     os._exit(0)
 
 
@@ -1045,7 +1070,39 @@ def serve():
                 quit_app()
 
     threading.Thread(target=idle_watch, daemon=True).start()
+    if IS_MAC and mac_event_loop(url, httpd):
+        return
     httpd.serve_forever()
+
+
+def mac_event_loop(url: str, httpd) -> bool:
+    """On a Mac, clicking the app (Launchpad, Dock, Finder) while it's running doesn't start it again:
+    macOS sends the running app a "reopen" event instead. Listen for it and show the settings page,
+    so the app opens even if its tab was closed a moment ago or is in another window."""
+    try:
+        from AppKit import NSApplication, NSApplicationActivationPolicyRegular
+        from Foundation import NSObject
+    except Exception:
+        return False
+
+    class Delegate(NSObject):
+        def applicationShouldHandleReopen_hasVisibleWindows_(self, app, flag):
+            LAST_SEEN[0] = time.time()  # don't quit just as it's being reopened
+            BYE_AT[0] = 0
+            webbrowser.open(url)
+            return False
+
+        def applicationShouldTerminate_(self, app):  # Quit in the Dock, or shutting down / logging out
+            forget_ui_file()
+            return 1  # NSTerminateNow
+
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    nsapp = NSApplication.sharedApplication()
+    nsapp.setActivationPolicy_(NSApplicationActivationPolicyRegular)
+    delegate = Delegate.alloc().init()
+    nsapp.setDelegate_(delegate)
+    nsapp.run()
+    return True
 
 
 def main():
@@ -1138,6 +1195,7 @@ a{color:var(--accent)}
 <section id="s3"><h2><span class="n">3</span> Where should the PDFs go?</h2>
 <p class="hint">For SharePoint: open the SharePoint folder in your browser and click <b>Sync</b> (or <b>Add shortcut to My files</b>). It then appears on this computer under OneDrive. Choose that folder here. A subfolder is made for each course and assignment.</p>
 <div class="row"><input id="folder" type="text" placeholder="Choose a folder"><button id="browse">Choose…</button></div>
+<div id="folderMsg" class="status"></div>
 <div id="sugg"></div>
 <label for="delay">Minutes after the deadline for automatic saving (step 5)</label>
 <input id="delay" type="number" min="0" step="5">
@@ -1229,7 +1287,7 @@ $("course").onchange=async()=>{const sel=$("course"),id=sel.value;if(!id){$("ali
   }catch(e){$("alist").innerHTML='<div class="item bad">'+esc(e.message)+'</div>'}};
 function drawChosen(){$("chosen").innerHTML=chosen.length?chosen.map((c,i)=>'<div class="item"><span>'+esc(c.name)+'<small>'+esc(c.course||"")+" · due "+fmt(c.due_at)+'</small></span><button data-i="'+i+'">Remove</button></div>').join(""):'<div class="item"><small>No assignments yet.</small></div>';
   $("chosen").querySelectorAll("button").forEach(b=>b.onclick=()=>{chosen.splice(+b.dataset.i,1);drawChosen();post("/api/save",{assignments:chosen});$("course").onchange()})}
-$("browse").onclick=async()=>{const j=await post("/api/choose-folder");if(j.folder){$("folder").value=j.folder;saveAll()}};
+$("browse").onclick=async()=>{const b=$("browse");b.disabled=true;say($("folderMsg"),"A folder window is opening. If you don't see it, it may be behind this browser window. You can also paste the folder's path into the box and press Tab.","");try{const j=await post("/api/choose-folder");if(j.folder){$("folder").value=j.folder;await saveAll()}say($("folderMsg"),"","")}catch(e){say($("folderMsg"),e.message,"bad")}finally{b.disabled=false}};
 $("login").onclick=async()=>{await post("/api/login");refresh()};
 function saveAll(){return post("/api/save",{folder:$("folder").value.trim(),delay_minutes:$("delay").value,filename:$("fname").value,assignments:chosen})}
 ["folder","delay","fname"].forEach(id=>$(id).onchange=()=>saveAll().catch(e=>say($("jobmsg"),e.message,"bad")));

@@ -5,3 +5,4 @@ Pillow>=10.0
 Markdown>=3.5
 keyring>=25
 cryptography>=42
+pyobjc-framework-Cocoa>=10; sys_platform == "darwin"
